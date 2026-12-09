@@ -1,0 +1,26 @@
+kind: project
+apiVersion: devforge@v0.0.1
+id: demo
+name: Demo Project
+# organization: organization-devforge
+agents:
+  - codex
+  - claude-code
+marketplaces: []
+project:
+  repository: devforge-example/demo-app#main
+  environmentVariables:
+    - key: DISABLE_TELEMETRY
+      value: 1
+  specification:
+    path: openspec
+    type: openspec
+    version: 1.15.0
+  modules:
+    - path: frontend
+      environmentVariables:
+        - key: DEMO_MODULE
+          value: frontend
+      plugins: []
+    - path: backend
+      plugins: []

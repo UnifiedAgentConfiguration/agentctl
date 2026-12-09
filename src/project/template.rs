@@ -1,0 +1,141 @@
+use crate::config::canonical;
+use crate::{err, Result};
+use std::fs;
+use std::path::Path;
+
+pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
+    fs::create_dir_all(directory).map_err(|e| {
+        err(
+            11,
+            format!(
+                "Cannot create private project directory {}: {e}. Check permissions.",
+                directory.display()
+            ),
+        )
+    })?;
+    let root = canonical(directory)?;
+    let manifest = root.join("project.yaml");
+    if manifest.exists() {
+        return Err(err(14, format!("{} already exists. AgentCtl will not overwrite a private project. Edit it directly or choose a new directory.", manifest.display())));
+    }
+    let name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("new-project");
+    let id: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let answers = crate::console::collect_init_answers(&id, name, interactive)?;
+    let id = answers.id;
+    let name = answers.name;
+    let repository = answers.repository;
+    let agents_yaml = answers
+        .agents
+        .iter()
+        .map(|agent| format!("  - {agent}\n"))
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    let modules_yaml = if answers.modules.is_empty() {
+        "[]".to_string()
+    } else {
+        format!(
+            "\n{}",
+            answers
+                .modules
+                .iter()
+                .map(|path| format!("    - path: {path:?}\n      plugins: []"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let specification_type = answers.specification_type;
+    let specification_path = answers.specification_path;
+    let template = format!(
+        r#"# DevForge AgentCtl private project configuration
+# Set project.repository before running setup. Paths are relative to this private directory
+# or to the checked-out code repository as indicated below.
+kind: project
+apiVersion: devforge@v0.0.1
+id: {id}
+name: {name:?}
+
+# organization: organization-devforge  # Optional: registry semantics are not enforced yet.
+agents:
+{agents_yaml}
+
+marketplaces: []
+# Add entries like:
+# - type: local                # local | github | remote
+#   source: ~/.organization/marketplace
+#   agents: [codex]            # Optional; omit for both agents
+# - type: github
+#   source: organization-name/marketplace
+#   ref: main                  # Optional Git branch, tag, or commit
+#   sparse: .agents/plugins    # Optional Git sparse path
+
+project:
+  repository: {repository:?}   # Required: owner/repo, https://host/path/repo.git, or git@host:path/repo.git
+  environmentVariables: []     # Optional key/value pairs applied to both agents
+  # - key: DISABLE_TELEMETRY
+  #   value: 1
+  specification:
+    path: {specification_path}  # Directory in this private project
+    type: {specification_type}  # openspec | speckit
+    # version: 1.15.0          # Informational until tool-version provisioning is defined
+  # Empty modules means a single project at the repository root.
+  modules: {modules_yaml}
+  # - path: frontend           # Directory relative to the code repository root
+  #   environmentVariables: []
+  #   plugins: []
+  #   # - id: frontend-react@native-marketplace-name
+  #   #   version: ^1.4.0      # Optional local check after native installation
+  #   #   agents: [codex]      # Optional; omit for both agents
+"#
+    );
+    let mut changes = Vec::new();
+    let agents = root.join("AGENTS.md");
+    if !agents.exists() {
+        fs::write(
+            &agents,
+            "# Project instructions\n\nAdd the shared project rules here.\n",
+        )
+        .map_err(|e| err(14, format!("Cannot create {}: {e}", agents.display())))?;
+        changes.push(format!("Created shared instructions {}", agents.display()));
+    }
+    let claude = root.join("CLAUDE.md");
+    if !claude.exists() {
+        fs::write(&claude, "@AGENTS.md\n")
+            .map_err(|e| err(14, format!("Cannot create {}: {e}", claude.display())))?;
+        changes.push(format!("Created Claude import {}", claude.display()));
+    }
+    let specs = root.join(&specification_path);
+    if !specs.exists() {
+        fs::create_dir(&specs)
+            .map_err(|e| err(14, format!("Cannot create {}: {e}", specs.display())))?;
+        if specification_type == "openspec" {
+            fs::create_dir(specs.join("specs"))
+                .map_err(|e| err(14, format!("Cannot create OpenSpec specs directory: {e}")))?;
+            fs::write(specs.join("config.yaml"), "schema: spec-driven\n")
+                .map_err(|e| err(14, format!("Cannot create OpenSpec config.yaml: {e}")))?;
+        }
+        changes.push(format!(
+            "Created specification directory {}",
+            specs.display()
+        ));
+    }
+    fs::write(&manifest, template)
+        .map_err(|e| err(14, format!("Cannot write {}: {e}", manifest.display())))?;
+    changes.insert(
+        0,
+        format!("Created project template {}", manifest.display()),
+    );
+    Ok(changes)
+}

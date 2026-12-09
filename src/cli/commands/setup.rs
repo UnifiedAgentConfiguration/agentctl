@@ -1,0 +1,115 @@
+use super::super::*;
+
+pub(crate) fn run(args: &Args) -> Result<i32> {
+    let mut root = None;
+    let mut target = None;
+    let mut dry_run = false;
+    let mut values = args.command[1..].iter();
+    while let Some(value) = values.next() {
+        match value.as_str() {
+            "--target" => {
+                target = Some(PathBuf::from(
+                    values
+                        .next()
+                        .ok_or_else(|| err(2, "--target needs a path"))?,
+                ))
+            }
+            "--dry-run" => dry_run = true,
+            other if other.starts_with('-') => {
+                return Err(err(
+                    2,
+                    format!("Unknown setup option '{other}'. Use --target DIR or --dry-run."),
+                ))
+            }
+            other if root.is_none() => root = Some(PathBuf::from(other)),
+            _ => {
+                return Err(err(
+                    2,
+                    "Usage: agentctl setup [PRIVATE_DIR] [--target CODE_DIR] [--dry-run]",
+                ))
+            }
+        }
+    }
+    let root = root.or_else(|| args.workspace.clone()).unwrap_or(cwd()?);
+    detail(
+        args,
+        format!(
+            "Reading private project configuration from {}",
+            root.display()
+        ),
+    );
+    let config = config::load(&root)?;
+    detail(
+        args,
+        format!(
+            "Project '{}' ({}) declares repository {} and {} module(s)",
+            config.manifest.name,
+            config.manifest.id,
+            config.manifest.project.repository,
+            config.manifest.project.modules.len()
+        ),
+    );
+    if let Some(org) = &config.manifest.organization {
+        detail(args, format!("Organization '{org}' is recorded but organization registry/policy resolution is not implemented yet."));
+    }
+    if let Some(version) = &config.manifest.project.specification.version {
+        detail(args, format!("Specification version {version} is recorded but tool-version installation is not implemented yet."));
+    }
+    if args.json && target.is_none() {
+        return Err(err(2, "JSON setup requires --target CODE_DIR; interactive prompts cannot be represented in JSON output."));
+    }
+    let target = match target {
+        Some(path) => path,
+        None => console::browse_target(&config.root, &config.manifest.project.repository)?,
+    };
+    let (target, mut changes) = if dry_run {
+        if !target.exists() {
+            return Err(err(11, format!("Dry run cannot inspect a checkout that does not exist: {}. Create it first or run setup without --dry-run to clone it.", target.display())));
+        }
+        (config::canonical(&target)?, Vec::new())
+    } else {
+        project::checkout::ensure_checkout(&target, &config.manifest.project.repository)?
+    };
+    detail(args, format!("Using code checkout {}", target.display()));
+    let old = if dry_run {
+        workspace::preview(&config.root)?
+    } else {
+        workspace::init(&config.root)?
+    };
+    let (new, link_changes) = workspace::setup(&old, &target, dry_run)?;
+    changes.extend(link_changes);
+    if dry_run {
+        for directory in &new.project_roots {
+            for entry in &config.manifest.marketplaces {
+                changes.push(format!(
+                    "Would register marketplace source '{}' for {}",
+                    entry.source,
+                    directory.display()
+                ));
+            }
+        }
+    } else {
+        detail(
+            args,
+            "Preparing isolated agent homes, marketplaces, and module plugins",
+        );
+        changes.extend(runtime::prepare_workspace(&new, &config)?);
+        let (checks, code) = workspace::doctor(&new)?;
+        if code != 0 {
+            return Err(err(code, format!("Setup completed with diagnostic failures: {}. Run 'agentctl doctor' and fix the failing checks.",
+                    checks.iter().filter(|c| c.status == "FAIL").map(|c| c.id.as_str()).collect::<Vec<_>>().join(", "))));
+        }
+        detail(
+            args,
+            format!("Validated {} diagnostic checks", checks.len()),
+        );
+    }
+    emit(
+        args,
+        "setup",
+        json!({"workspace": new.project_id, "target": new.target_root,
+                "dryRun": dry_run, "changes": changes}),
+        0,
+    );
+    Ok(0)
+}
