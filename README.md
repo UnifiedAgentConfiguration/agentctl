@@ -1,6 +1,6 @@
 # DevForge AgentCtl
 
-AgentCtl connects a private project configuration to a local code checkout and prepares isolated Codex and Claude Code homes. The private configuration uses `project.yaml` and can supply Markdown templates in an `instructions/` tree.
+AgentCtl connects a private project configuration to a local code checkout and prepares isolated Codex and Claude Code homes. The private configuration uses `project.yaml` and can supply Markdown templates in an `instructions/` tree. Setup records managed checkout files so a later `agentctl update` can remove files whose source was deleted from the private project.
 
 ## Install or update AgentCtl
 
@@ -49,6 +49,51 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 
 Run `agentctl workspace info` inside a registered project to see its paths, configured agents, and native executable locations. Running `agentctl` without arguments displays the grouped command help.
 
+## Configure `project.yaml`
+
+`agentctl init PRIVATE_DIR` creates a starting manifest, an `instructions/` directory, a `skills/` directory, and a specification directory. A project can select plugins for the whole checkout and standalone skills for the root or individual paths:
+
+```yaml
+kind: project
+apiVersion: devforge@v0.0.1
+id: example
+name: Example
+agents: [codex, claude-code]
+marketplaces:
+  - type: github
+    source: organization/marketplace
+    ref: v1.0.0
+project:
+  repository:
+    type: github
+    source: organization/example
+  specification:
+    path: openspec
+    type: openspec
+  plugins:
+    - id: shared-tools@marketplace-name
+  skills:
+    - type: local
+      source: ./skills
+      name: project-context
+  paths:
+    - path: frontend
+      skills:
+        - type: github
+          source: owner/skills
+          name: frontend-workflow
+```
+
+`project.repository.type`, `marketplaces[].type`, `project.skills[].type`, and `project.paths[].skills[].type` accept `github`, `remote`, or `local`:
+
+| Type | Source | Example |
+| --- | --- | --- |
+| `github` | GitHub `owner/repo` shorthand | `owner/skills` |
+| `remote` | Git URL, including HTTPS or SSH syntax | `https://host/owner/repo.git`, `git@host:owner/repo.git` |
+| `local` | Directory path, absolute or relative to `project.yaml` | `./skills`, `/srv/marketplace` |
+
+SSH remotes use the machine's Git and SSH configuration. Git-backed repositories and marketplaces can select a branch, tag, or commit with `ref`; marketplaces can also set `sparse`. A local repository or marketplace cannot set `ref`. A skill's `name` must match the name in its `SKILL.md` frontmatter. `organization` and `project.specification.version` are accepted as informational fields; AgentCtl does not yet resolve organization policies or install the specified tool version.
+
 ## Enter a workspace in your shell
 
 Shell integration is needed because an external program cannot change its parent shell's directory or environment. Evaluate the matching initializer once per terminal session, or add it to your shell profile:
@@ -85,11 +130,11 @@ skills:
     name: hello-world
 ```
 
-AgentCtl finds each named `SKILL.md` in its source and copies the containing skill's files to `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. Relative local sources resolve from `project.yaml`. Root skills also apply under configured paths. Each path can add skills for that path and its descendants.
+AgentCtl finds each named `SKILL.md` in its source and copies the containing skill's files to `.agents/skills/` for Codex or `.claude/skills/` for Claude Code, at the repository root or configured path. Relative local sources resolve from `project.yaml`, so private project skills can live under `PRIVATE_DIR/skills/`. Root skills also apply under configured paths. Each path can add skills for that path and its descendants. Marketplace profiles are part of the wider Framework design; AgentCtl currently selects standalone skills directly in `project.yaml`.
 
 ## Private instruction templates
 
-Place root templates under `instructions/` and path templates under matching subdirectories, such as `instructions/frontend/AGENTS.md`. Setup copies Markdown templates and appends scope rules to each resulting `AGENTS.md`. The rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They explicitly exclude skills selected only for other paths, even when an agent can see them. Plugin IDs are listed because AgentCtl does not know the names of all skills bundled inside each plugin. These are instructions to the agent, not a hard runtime boundary. Setup creates the Claude import where Claude Code is configured and AgentCtl writes an `AGENTS.md`. It keeps templates untouched and excludes managed checkout files with Git-local `info/exclude`.
+Place root templates under `instructions/` and path templates under matching subdirectories, such as `instructions/frontend/AGENTS.md`. Setup copies Markdown templates and appends scope rules to each resulting `AGENTS.md`. It also creates an `AGENTS.md` for a configured path with skills even when no path template exists. The rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They explicitly exclude skills selected only for other paths, even when an agent can see them. Plugin IDs are listed because AgentCtl does not know the names of all skills bundled inside each plugin. These are instructions to the agent, not a hard runtime boundary. Where Claude Code is configured, AgentCtl writes a sibling `CLAUDE.md` containing `@AGENTS.md`. It keeps templates untouched and excludes managed checkout files and directories with Git-local `info/exclude`.
 
 Start from a configured path with `cd CODE_DIR/frontend && agentctl start codex`. Git-backed skills use their installed cache during start. Skill selections and instructions guide agent behavior. Hard filesystem boundaries require a separately constrained execution environment.
 
