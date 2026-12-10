@@ -20,19 +20,21 @@ Setup SHALL read the named private directory or the current directory. With no `
 - **WHEN** an existing checkout's `origin` does not match `project.repository`
 - **THEN** setup fails, names both repository sources, and explains how to select or correct the checkout
 
-### Requirement: Link shared private files
+### Requirement: Copy private instruction templates
 
-Setup SHALL create direct symlinks to the private root's `AGENTS.md` and `CLAUDE.md` at the code root and each root listed in `project.paths`. For `specification.type: openspec`, it SHALL also link the private specification directory at `specification.path` in each root. It SHALL preserve tracked files, existing files, and changed symlinks. Each generated link SHALL be excluded by an exact anchored entry in the checkout's Git-local `info/exclude`.
+Setup SHALL use `instructions/AGENTS.md` at the private root and `instructions/<path>/AGENTS.md` for each configured path. It SHALL preserve the template bytes and append required, English skill-scope instructions to the checkout copy. The instructions SHALL direct the agent to use only skills from configured root plugins, root standalone skills, and standalone skills selected for the affected path, even if other skills are visible. They SHALL list root plugin IDs and selected standalone skills in allowed tables, and list path-specific skills from other scopes that are not selected here in an excluded table. Plugin-bundled skill names SHALL not be invented when AgentCtl knows only the plugin ID. A scope without an AGENTS template SHALL receive an `AGENTS.md` if it has active standalone skills; the repository root SHALL also receive one if it has configured plugins. Other Markdown templates from each corresponding directory SHALL be copied byte for byte. `CLAUDE.md` is reserved for an import containing only `@AGENTS.md`, generated where Claude Code is configured and AgentCtl writes an `AGENTS.md`. Private templates SHALL remain unchanged.
 
-#### Scenario: Update an instruction in a monorepo
+For OpenSpec, setup SHALL link the private specification directory at `specification.path` at the root and configured paths. Git-local `info/exclude` SHALL use one exact anchored entry for each specification link and each managed skill directory, rather than one entry per skill file. Other managed instruction copies SHALL retain exact file entries. Directory entries SHALL be as narrow as possible so unrelated files under `.agents` or `.claude` are not hidden. Setup SHALL preserve tracked and unowned checkout files, as well as local modifications to managed copies. When migrating a prior workspace, setup MAY replace a legacy symlink whose target still matches recorded ownership.
 
-- **WHEN** a private `AGENTS.md` changes after setup
-- **THEN** the code root and every configured project path immediately read the changed content through their symlinks
+#### Scenario: Update an instruction template
+
+- **WHEN** private `instructions/frontend/AGENTS.md` changes after setup
+- **THEN** doctor reports drift and setup updates the unchanged managed checkout copy
 
 #### Scenario: Public project owns the destination
 
-- **WHEN** a destination `AGENTS.md` is tracked or already exists as a project-owned file
-- **THEN** setup fails without replacing it and names the conflicting path
+- **WHEN** `AGENTS.md` is tracked or already exists as a project-owned file where AgentCtl plans a copy
+- **THEN** setup reports the conflicting path and preserves the file
 
 ### Requirement: Keep Spec Kit private
 
@@ -45,7 +47,7 @@ For `specification.type: speckit`, `specification.path` SHALL be `.specify` in t
 
 ### Requirement: Record only machine-local checkout paths
 
-Setup SHALL store canonical absolute private and code paths, the manifest digest, project roots, and managed links in machine-local workspace state under `~/.agentctl/workspaces/`. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTCTL_USER_HOME` MAY override the user home for isolated runs.
+Setup SHALL store canonical absolute private and code paths, the manifest digest, project roots, managed links and copied files, and resolved skill source identities in machine-local workspace state under `~/.agentctl/workspaces/`. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTCTL_USER_HOME` MAY override the user home for isolated runs.
 
 #### Scenario: Two developers use one private manifest
 
@@ -54,7 +56,7 @@ Setup SHALL store canonical absolute private and code paths, the manifest digest
 
 ### Requirement: Preview existing checkout changes
 
-`--dry-run` SHALL inspect an existing checkout and report planned links and marketplace registration without changing the workspace. It SHALL reject a target that does not exist.
+`--dry-run` SHALL inspect an existing checkout and report planned specification links, resolved skills, copied instructions, and Marketplace registration without changing the workspace or private project. It SHALL reject a target that does not exist.
 
 #### Scenario: Preview before linking
 

@@ -22,7 +22,7 @@ AgentCtl SHALL create a `project.yaml` in the selected private directory and SHA
 
 ### Requirement: Fill known fields and prepare unknown fields
 
-In an interactive terminal, `init` SHALL ask for project ID, name, repository type (`github`, `remote`, or `local`), optional repository source, agents, specification system, and optional repository-relative project paths. Enter SHALL accept a shown default. Optional marketplaces, environment variables, and plugins SHALL be documented as commented examples for later editing. A repository omitted at `init` time SHALL have an empty `project.repository.source` and SHALL be required by `setup`.
+In an interactive terminal, `init` SHALL ask for project ID, name, repository type (`github`, `remote`, or `local`), optional repository source, agents, specification system, and optional repository-relative project paths. Enter SHALL accept a shown default. Optional native Marketplaces, project-wide plugins, root skills, and path skills SHALL be documented as commented examples for later editing. The template SHALL NOT suggest path plugins. A repository omitted at `init` time SHALL have an empty `project.repository.source` and SHALL be required by `setup`.
 
 #### Scenario: Interactive monorepo initialization
 
@@ -36,9 +36,9 @@ In an interactive terminal, `init` SHALL ask for project ID, name, repository ty
 
 ### Requirement: Minimal private instructions and specification source
 
-AgentCtl SHALL create `AGENTS.md` and a `CLAUDE.md` containing `@AGENTS.md` if they are absent. For OpenSpec it SHALL create `openspec/config.yaml` and `openspec/specs/`. For Spec Kit it SHALL create the private `.specify/` directory. These files stay in the private project.
+AgentCtl SHALL create `instructions/AGENTS.md` if it is absent and prepare `skills/` for optional local skill sources. For OpenSpec it SHALL create `openspec/config.yaml` and `openspec/specs/`. For Spec Kit it SHALL create the private `.specify/` directory.
 
 #### Scenario: Initialize a Claude and Codex project
 
-- **WHEN** the private directory has no instruction files
-- **THEN** `AGENTS.md` is the shared source and `CLAUDE.md` imports it
+- **WHEN** the private directory has no instruction templates
+- **THEN** it receives `instructions/AGENTS.md`, which setup can copy and augment later

@@ -20,11 +20,15 @@ project:
     type: openspec
     version: 1.15.0
   plugins: []
+  skills:
+    - type: local
+      source: ./skills
+      name: demo-context
   paths:
     - path: frontend
       environmentVariables:
         - key: DEMO_MODULE
           value: frontend
-      plugins: []
+      skills: []
     - path: backend
-      plugins: []
+      skills: []

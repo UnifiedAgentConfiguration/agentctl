@@ -5,7 +5,6 @@ use serde_json::json;
 use std::path::PathBuf;
 
 struct Args {
-    workspace: Option<PathBuf>,
     json: bool,
     quiet: bool,
     command: Vec<String>,
@@ -13,6 +12,13 @@ struct Args {
 
 fn print_help() {
     use devforge_agentctl::console::format::{self, Tone};
+    fn command(name: &str, description: &str) {
+        use devforge_agentctl::console::format::{self, Tone};
+        println!(
+            "  {} {description}",
+            format::paint(&format!("{name:<36}"), Tone::Info, false)
+        );
+    }
     format::heading("DevForge AgentCtl");
     println!("  Configure private projects and launch isolated coding agents.");
     format::heading("Usage");
@@ -20,30 +26,33 @@ fn print_help() {
         "  {}",
         format::paint("agentctl [OPTIONS] <COMMAND>", Tone::Info, false)
     );
-    format::heading("Commands");
-    for (command, description) in [
-        ("init [PRIVATE_DIR]", "Create a private project template"),
-        (
-            "setup [PRIVATE_DIR] [--target DIR]",
-            "Clone or bind and configure a code checkout",
-        ),
-        (
-            "start <codex|claude> [ARGS...]",
-            "Launch the native agent at the project root",
-        ),
-        ("doctor", "Check workspace configuration and managed files"),
-        ("status", "Show the current workspace"),
-        ("workspace list|info", "Inspect registered workspaces"),
-        ("agent list|info NAME", "Inspect native agent executables"),
-    ] {
-        println!(
-            "  {} {description}",
-            format::paint(&format!("{command:<36}"), Tone::Info, false)
-        );
-    }
+    format::heading("Project Configuration");
+    command("init [PRIVATE_DIR]", "Create a private project template");
+    command(
+        "setup [PRIVATE_DIR] [--target DIR]",
+        "Clone or bind and configure a code checkout",
+    );
+    format::heading("Project Status");
+    command("doctor", "Check workspace configuration and managed files");
+    command(
+        "update [--dry-run]",
+        "Refresh an existing checkout from its private project",
+    );
+    command(
+        "start <codex|claude> [ARGS...]",
+        "Launch the native agent with project and path configuration",
+    );
+    command(
+        "upgrade [--tag TAG]",
+        "Install the latest AgentCtl release or a selected tag",
+    );
+    format::heading("Workspaces");
+    command(
+        "workspace <COMMAND>",
+        "List, inspect, clean up, load, or unload workspaces",
+    );
     format::heading("Options");
     for (option, description) in [
-        ("--workspace PRIVATE_DIR", "Select a private project"),
         ("--json", "Print machine-readable JSON"),
         ("--quiet", "Suppress AgentCtl progress and results"),
         ("--help", "Show this help"),
@@ -59,18 +68,10 @@ fn print_help() {
 
 fn parse() -> Result<Args> {
     let mut raw = std::env::args().skip(1).peekable();
-    let mut workspace = None;
     let mut json = false;
     let mut quiet = false;
     while let Some(value) = raw.peek() {
         match value.as_str() {
-            "--workspace" => {
-                raw.next();
-                workspace =
-                    Some(PathBuf::from(raw.next().ok_or_else(|| {
-                        err(2, "--workspace needs a private directory path")
-                    })?));
-            }
             "--json" => {
                 json = true;
                 raw.next();
@@ -92,10 +93,8 @@ fn parse() -> Result<Args> {
     }
     let mut command: Vec<String> = raw.collect();
     if command.is_empty() {
-        return Err(err(
-            2,
-            "No command provided. Run 'agentctl --help' to see available commands.",
-        ));
+        print_help();
+        std::process::exit(0);
     }
     if command[0] != "start" {
         command.retain(|value| {
@@ -111,7 +110,6 @@ fn parse() -> Result<Args> {
         });
     }
     Ok(Args {
-        workspace,
         json,
         quiet,
         command,
@@ -127,15 +125,13 @@ fn cwd() -> Result<PathBuf> {
 fn private_arg(args: &Args, position: usize) -> Result<PathBuf> {
     if let Some(path) = args.command.get(position) {
         Ok(PathBuf::from(path))
-    } else if let Some(path) = &args.workspace {
-        Ok(path.clone())
     } else {
         cwd()
     }
 }
 
-fn selected(args: &Args) -> Result<workspace::Workspace> {
-    workspace::discover(args.workspace.as_deref(), &cwd()?)
+fn selected() -> Result<workspace::Workspace> {
+    workspace::discover(&cwd()?)
 }
 
 mod commands;
@@ -145,11 +141,11 @@ fn run(args: &Args) -> Result<i32> {
     match args.command[0].as_str() {
         "init" => commands::init::run(args),
         "setup" => commands::setup::run(args),
+        "update" => commands::update::run(args),
+        "upgrade" => commands::upgrade::run(args),
         "start" => commands::start::run(args),
         "doctor" => commands::doctor::run(args),
-        "status" => commands::status::run(args),
         "workspace" => commands::workspace::run(args),
-        "agent" => commands::agent::run(args),
         cmd => Err(err(
             2,
             format!("Unknown command '{cmd}'. Run 'agentctl --help' to see available commands."),

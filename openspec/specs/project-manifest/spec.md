@@ -8,7 +8,7 @@ Define the `project.yaml` contract. The private repository contains portable rel
 
 ### Requirement: Parse the current project shape
 
-AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, optional root `plugins`, and optional `paths`. Unknown fields and invalid values SHALL be rejected with a correction.
+AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, project-wide `plugins`, `skills`, and optional `paths`. Each path MAY add `environmentVariables` and `skills`. Unknown fields and invalid values SHALL be rejected with a correction.
 
 #### Scenario: Root project
 
@@ -20,11 +20,15 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `
 - **WHEN** `project.paths` contains `frontend` and `backend`
 - **THEN** those paths are resolved relative to the code repository root and must exist there
 
-#### Scenario: Repository root plugin
+#### Scenario: Project-wide plugin
 
 - **WHEN** `project.plugins` declares `spring-boot@team-catalog`
-- **THEN** setup installs it in the managed agent home for the repository root
-- **AND** a plugin declared under `project.paths` is installed in that path's own managed home
+- **THEN** setup installs it once in the managed agent home shared by all starts in that repository
+
+#### Scenario: Legacy path plugin
+
+- **WHEN** `project.paths[0].plugins` is present and nonempty
+- **THEN** validation rejects it with a migration message and does not widen its scope silently
 
 ### Requirement: Accept explicit Git and marketplace sources
 
@@ -37,11 +41,11 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `
 
 ### Requirement: Validate scopes, variables, and plugin references
 
-Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory; the repository root is configured through `project.plugins`.
+Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Each skill SHALL specify `type: github|remote|local`, a matching `source`, and the skill frontmatter `name`. A local skill source SHALL be absolute or relative to `project.yaml`. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory.
 
 #### Scenario: Plugin names an absent native marketplace
 
-- **WHEN** a project path plugin uses `frontend-react@team-market` but the configured sources register another native name
+- **WHEN** a project plugin uses `frontend-react@team-market` but the configured sources register another native name
 - **THEN** setup fails and names the plugin, missing native name, and names that were registered
 
 ### Requirement: Keep the two unimplemented fields explicit
@@ -74,10 +78,10 @@ marketplaces:
     source: ~/.organization/marketplace
   - type: github
     source: organization-name/marketplace
+    ref: v1.4.0
   - type: remote
     source: git@domain.tld:example/repo
-    ref: main
-    sparse: .agents/plugins
+    ref: v2.0.0
 project:
   repository:
     type: remote
@@ -92,20 +96,21 @@ project:
   plugins:
     - id: spring-boot@github-marketplace
       version: "^2.1.0"
+    - id: frontend-react@organization-marketplace
+      version: "^1.4.0"
+  skills:
+    - type: local
+      source: ./skills
+      name: domain-context
   paths:
     - path: frontend
       environmentVariables:
         - key: SOME_PLUGIN_ENV_VARIABLE
           value: VALUE
-      plugins:
-        - id: frontend-react@organization-marketplace # native name from the marketplace manifest
-          version: "^1.4.0"
+      skills:
+        - type: github
+          source: owner/skills
+          name: frontend-workflow
     - path: backend
-      plugins:
-        - id: spring-boot@github-marketplace
-          version: "^2.1.0"
     - path: playwright
-      plugins:
-        - id: playwright@github-marketplace
-          version: "^1.0.0"
 ```

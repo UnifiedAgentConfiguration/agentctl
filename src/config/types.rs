@@ -48,6 +48,8 @@ pub struct Project {
     #[serde(default)]
     pub plugins: Vec<Plugin>,
     #[serde(default)]
+    pub skills: Vec<SkillDeclaration>,
+    #[serde(default)]
     pub paths: Vec<ProjectPath>,
 }
 
@@ -90,8 +92,28 @@ pub struct ProjectPath {
     pub path: String,
     #[serde(rename = "environmentVariables", default)]
     pub environment_variables: Vec<EnvVar>,
+    #[serde(default, deserialize_with = "present_value")]
+    pub(crate) plugins: Option<serde_yaml::Value>,
     #[serde(default)]
-    pub plugins: Vec<Plugin>,
+    pub skills: Vec<SkillDeclaration>,
+}
+
+fn present_value<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<serde_yaml::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_yaml::Value::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillDeclaration {
+    #[serde(rename = "type")]
+    pub source_type: MarketplaceType,
+    pub source: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -108,8 +130,6 @@ pub struct Config {
     pub root: PathBuf,
     pub manifest: Manifest,
     pub digest: String,
-    pub agents_file: PathBuf,
-    pub claude_file: PathBuf,
     pub spec_dir: PathBuf,
 }
 

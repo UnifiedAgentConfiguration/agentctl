@@ -30,7 +30,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             }
         }
     }
-    let root = root.or_else(|| args.workspace.clone()).unwrap_or(cwd()?);
+    let root = root.unwrap_or(cwd()?);
     detail(
         args,
         format!(
@@ -71,22 +71,22 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         project::checkout::ensure_checkout(&target, &config::repository_source(&config)?)?
     };
     detail(args, format!("Using code checkout {}", target.display()));
-    let old = if dry_run {
-        workspace::preview(&config.root)?
-    } else {
-        workspace::init(&config.root)?
-    };
+    let old = workspace::preview(&config.root)?;
     let (new, link_changes) = workspace::setup(&old, &target, dry_run)?;
     changes.extend(link_changes);
     if dry_run {
-        for directory in &new.project_roots {
-            for entry in &config.manifest.marketplaces {
-                changes.push(format!(
-                    "Would register marketplace source '{}' for {}",
-                    entry.source,
-                    directory.display()
-                ));
-            }
+        for entry in &config.manifest.marketplaces {
+            changes.push(format!(
+                "Would register or verify native Marketplace source '{}' for {}",
+                entry.source,
+                target.display(),
+            ));
+        }
+        for plugin in &config.manifest.project.plugins {
+            changes.push(format!(
+                "Would install or verify project-wide plugin '{}'",
+                plugin.id
+            ));
         }
     } else {
         detail(
@@ -96,7 +96,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         changes.extend(runtime::prepare_workspace(&new, &config)?);
         let (checks, code) = workspace::doctor(&new)?;
         if code != 0 {
-            return Err(err(code, format!("Setup completed with diagnostic failures: {}. Run 'agentctl doctor' and fix the failing checks.",
+            return Err(err(code, format!("Setup completed with diagnostic failures: {}. Run 'agentctl doctor' for details, then 'agentctl update' to retry managed repairs.",
                     checks.iter().filter(|c| c.status == "FAIL").map(|c| c.id.as_str()).collect::<Vec<_>>().join(", "))));
         }
         detail(

@@ -9,6 +9,7 @@
 - [Workspace setup](specs/workspace-setup/spec.md)
 - [Agent start](specs/agent-start/spec.md)
 - [Marketplaces and plugins](specs/marketplaces-and-plugins/spec.md)
+- [Standalone skills](specs/standalone-skills/spec.md)
 - [Diagnostics and output](specs/diagnostics-and-output/spec.md)
 
 ## Try the CLI

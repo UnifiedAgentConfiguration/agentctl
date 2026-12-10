@@ -36,10 +36,7 @@ pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<
                 return Err(err(11, format!("{} exists but is neither a Git checkout nor an empty directory. Choose a new or empty target directory.", target.display())));
             }
         } else {
-            return Ok((
-                canonical(target)?,
-                vec![format!("Using existing Git checkout {}", target.display())],
-            ));
+            return Ok((canonical(target)?, Vec::new()));
         }
     }
     let parent = target

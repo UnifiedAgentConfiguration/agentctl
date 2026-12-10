@@ -1,6 +1,7 @@
 use super::diagnostics::ConfigSource;
 use super::source::{canonical, git_source, private_path, safe_relative};
 use super::types::*;
+use super::version::valid_constraint;
 use crate::{err, ErrorContext, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -68,6 +69,7 @@ fn validate_plugins(
     agents: &[String],
     source: &ConfigSource<'_>,
 ) -> Result<()> {
+    let mut scoped_ids = BTreeSet::new();
     for (index, plugin) in plugins.iter().enumerate() {
         let plugin_prefix = format!("{prefix}[{index}]");
         let mut parts = plugin.id.split('@');
@@ -96,13 +98,77 @@ fn validate_plugins(
             &format!("{plugin_prefix}.agents"),
             source,
         )?;
-        if plugin.version.as_deref().is_some_and(str::is_empty) {
+        let applicable = if plugin.agents.is_empty() {
+            agents
+        } else {
+            &plugin.agents
+        };
+        for agent in applicable {
+            if !scoped_ids.insert((plugin.id.as_str(), agent.as_str())) {
+                return Err(source.issue(
+                    &format!("{plugin_prefix}.id"),
+                    plugin.id.as_str(),
+                    "one declaration of a plugin per applicable agent",
+                    format!("Plugin '{}' already applies to {agent}", plugin.id),
+                    "Merge the plugin declarations or select disjoint agents.",
+                ));
+            }
+        }
+        if let Some(version) = &plugin.version {
+            if !valid_constraint(version) {
+                return Err(source.issue(
+                    &format!("{plugin_prefix}.version"),
+                    version.as_str(),
+                    "an exact or caret SemVer constraint",
+                    format!("Plugin '{}' has an invalid version constraint", plugin.id),
+                    "Use a version such as 1.4.0 or ^1.4.0, or remove the optional field.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn validate_skills(
+    skills: &[SkillDeclaration],
+    prefix: &str,
+    source: &ConfigSource<'_>,
+) -> Result<()> {
+    for (index, skill) in skills.iter().enumerate() {
+        let field = format!("{prefix}.skills[{index}]");
+        if !valid_identifier(&skill.name) {
             return Err(source.issue(
-                &format!("{plugin_prefix}.version"),
-                "(empty)",
-                "an exact or caret Semver constraint",
-                format!("Plugin '{}' has an empty version", plugin.id),
-                "Fill in version or remove the optional field.",
+                &format!("{field}.name"),
+                &skill.name,
+                "a skill name with letters, digits, hyphens or underscores",
+                "Invalid skill name.",
+                "Use the name from SKILL.md frontmatter.",
+            ));
+        }
+        let valid = match skill.source_type {
+            MarketplaceType::Local => {
+                !skill.source.trim().is_empty() && !skill.source.chars().any(char::is_control)
+            }
+            MarketplaceType::Github | MarketplaceType::Remote => git_source(&skill.source)
+                .is_ok_and(|git| {
+                    let shorthand = !git.source.contains("://") && !git.source.starts_with("git@");
+                    (skill.source_type == MarketplaceType::Github) == shorthand
+                }),
+        };
+        if !valid {
+            return Err(source.issue(
+                &format!("{field}.source"),
+                &skill.source,
+                "a source matching its type",
+                "Invalid skill source.",
+                "Use owner/repo for github, a Git URL for remote, or a directory path for local.",
             ));
         }
     }
@@ -334,7 +400,7 @@ pub fn load(root: &Path) -> Result<Config> {
                 }
             }
             MarketplaceType::Remote => {
-                git_source(&entry.source).map_err(|error| {
+                let parsed = git_source(&entry.source).map_err(|error| {
                     diagnostic.issue(
                         &format!("{prefix}.source"),
                         entry.source.as_str(),
@@ -343,6 +409,15 @@ pub fn load(root: &Path) -> Result<Config> {
                         "Set source to a valid Git URL.",
                     )
                 })?;
+                if !parsed.source.contains("://") && !parsed.source.starts_with("git@") {
+                    return Err(diagnostic.issue(
+                        &format!("{prefix}.source"),
+                        entry.source.as_str(),
+                        "a Git URL",
+                        "Remote Marketplace source must use a Git URL",
+                        "Use type: github for owner/repo or provide an HTTPS, SSH, or file Git URL.",
+                    ));
+                }
             }
         }
         if entry.source_type != MarketplaceType::Local
@@ -396,6 +471,7 @@ pub fn load(root: &Path) -> Result<Config> {
         &manifest.agents,
         &diagnostic,
     )?;
+    validate_skills(&manifest.project.skills, "project", &diagnostic)?;
     let mut project_paths = BTreeSet::new();
     for (index, project_path) in manifest.project.paths.iter().enumerate() {
         let prefix = format!("project.paths[{index}]");
@@ -417,13 +493,16 @@ pub fn load(root: &Path) -> Result<Config> {
                 "Remove or rename the duplicate project path entry.",
             ));
         }
-        if project_path.path == "." {
+        if safe_relative(&project_path.path, "project path")?
+            .components()
+            .all(|part| matches!(part, std::path::Component::CurDir))
+        {
             return Err(diagnostic.issue(
                 &format!("{prefix}.path"),
                 ".",
                 "a subdirectory of the code repository",
-                "The repository root is configured through project.plugins and project.environmentVariables",
-                "Remove this path entry and move its plugins to project.plugins.",
+                "The repository root is configured through project",
+                "Remove this path entry and configure the repository root under project.",
             ));
         }
         validate_vars(
@@ -431,13 +510,27 @@ pub fn load(root: &Path) -> Result<Config> {
             &format!("{prefix}.environmentVariables"),
             &diagnostic,
         )?;
-        validate_plugins(
-            &project_path.plugins,
-            &format!("{prefix}.plugins"),
-            &format!("project path '{}'", project_path.path),
-            &manifest.agents,
-            &diagnostic,
-        )?;
+        if let Some(plugins) = &project_path.plugins {
+            let item = plugins.as_sequence().and_then(|entries| entries.first());
+            let id = item
+                .and_then(|entry| entry.get("id"))
+                .and_then(serde_yaml::Value::as_str);
+            let field = if id.is_some() {
+                format!("{prefix}.plugins[0].id")
+            } else if item.is_some() {
+                format!("{prefix}.plugins[0]")
+            } else {
+                format!("{prefix}.plugins")
+            };
+            return Err(diagnostic.issue(
+                &field,
+                id.unwrap_or("plugins"),
+                "project.plugins for project-wide plugins",
+                "Path-scoped plugins are no longer supported.",
+                "Remove this path entry. Moving the plugin to project.plugins makes it project-wide for every start. Use Skill Profiles or standalone skills for path-specific guidance.",
+            ));
+        }
+        validate_skills(&project_path.skills, &prefix, &diagnostic)?;
     }
     let spec_path = &manifest.project.specification.path;
     let relative_spec = safe_relative(spec_path, "specification.path").map_err(|error| {
@@ -476,31 +569,11 @@ pub fn load(root: &Path) -> Result<Config> {
             "Create the directory inside the private project or correct specification.path.",
         )
     })?;
-    let agents_file = private_path(&root, "AGENTS.md", false).map_err(|error| {
-        diagnostic.issue(
-            "AGENTS.md",
-            "(missing)",
-            "a private AGENTS.md file",
-            error.message,
-            "Create AGENTS.md in the private project root.",
-        )
-    })?;
-    let claude_file = private_path(&root, "CLAUDE.md", false).map_err(|error| {
-        diagnostic.issue(
-            "CLAUDE.md",
-            "(missing)",
-            "a private CLAUDE.md file",
-            error.message,
-            "Create CLAUDE.md containing @AGENTS.md in the private project root.",
-        )
-    })?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
     Ok(Config {
         root,
         manifest,
         digest,
-        agents_file,
-        claude_file,
         spec_dir,
     })
 }

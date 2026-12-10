@@ -4,7 +4,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     if args.command.len() != 1 {
         return Err(err(2, "Usage: agentctl doctor"));
     }
-    let workspace = selected(args)?;
+    let workspace = selected()?;
     let (checks, code) = workspace::doctor(&workspace)?;
     emit(
         args,

@@ -2,22 +2,24 @@
 
 ## Purpose
 
-Wrap native Codex and Claude CLI calls while selecting the code root, directory-specific home, and project environment. The syntax is `agentctl start <codex|claude> [NATIVE_ARGS...]`.
+Wrap native Codex and Claude CLI calls while selecting the code root, project-wide managed home, invocation path, and project environment. The syntax is `agentctl start <codex|claude> [NATIVE_ARGS...]`.
 
 ## Requirements
 
-### Requirement: Resolve root and invocation identity separately
+### Requirement: Resolve project home and invocation path separately
 
-AgentCtl SHALL find the Git worktree root from the invocation directory. Without a Git worktree it SHALL use the nearest instruction directory, then the invocation directory. The native process SHALL run at that root. The canonical absolute invocation directory SHALL determine the matching project path and `dir_hash`, computed as lowercase hexadecimal MD5 of its UTF-8 path.
+AgentCtl SHALL find the Git worktree root from the invocation directory. Without a Git worktree it SHALL use the nearest instruction directory, then the invocation directory. The managed home SHALL be keyed to the canonical code root and native agent, so root and path starts share project-wide plugins. The canonical invocation directory SHALL select the nearest configured project path for environment variables and skills. A start inside one configured project path SHALL run the native process from that path. A root start SHALL run at the repository root for cross-path coordination. Start SHALL validate installed Git skills from their recorded revision and local cache without fetching their sources.
+
+A managed start SHALL validate the installed Marketplace revision and cached skill content without fetching a Git source. An unavailable remote SHALL not prevent starting a previously valid setup. `setup` and `doctor` MAY fetch the declared ref to detect upstream changes; an edited or missing local cache SHALL still block start.
 
 #### Scenario: Start from a monorepo project path
 
 - **WHEN** `agentctl start codex resume` runs from `frontend/`
-- **THEN** Codex runs at the Git root, receives `resume`, and uses the managed home for the absolute `frontend/` path
+- **THEN** Codex runs at `frontend/`, receives `resume`, discovers nested skills and instructions, and uses the repository's managed Codex home
 
 ### Requirement: Wrap Codex with fixed isolation arguments
 
-AgentCtl SHALL set `CODEX_HOME=$HOME/.agentctl/codex/$dir_hash` and prepend `--no-daemon --disable daemon_auto_start` before all native arguments.
+AgentCtl SHALL set `CODEX_HOME=$HOME/.agentctl/codex/$project_hash` and prepend `--no-daemon --disable daemon_auto_start` before all native arguments. `$project_hash` is the lowercase hexadecimal MD5 of the canonical UTF-8 repository root path for compatibility with existing managed state. A migration SHALL explain existing path-home state instead of silently adopting path plugins into the project home.
 
 #### Scenario: Forward Codex arguments
 
@@ -26,7 +28,7 @@ AgentCtl SHALL set `CODEX_HOME=$HOME/.agentctl/codex/$dir_hash` and prepend `--n
 
 ### Requirement: Wrap Claude with isolated settings
 
-AgentCtl SHALL set `CLAUDE_CONFIG_DIR=$HOME/.agentctl/claude/$dir_hash`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It SHALL prepend `--strict-mcp-config --setting-sources user` before all native arguments. A fresh managed Claude home SHALL contain no settings file, MCP servers, or plugins unless the manifest explicitly requires native marketplace or plugin registration. Unexpected managed Claude settings SHALL fail diagnostics.
+AgentCtl SHALL set `CLAUDE_CONFIG_DIR=$HOME/.agentctl/claude/$project_hash`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It SHALL prepend `--strict-mcp-config --setting-sources user` before all native arguments. A fresh managed Claude home SHALL contain no settings file, MCP servers, or plugins unless the manifest explicitly requires native Marketplace or plugin registration. Unexpected managed Claude settings SHALL fail diagnostics.
 
 #### Scenario: Start Claude without configured integrations
 

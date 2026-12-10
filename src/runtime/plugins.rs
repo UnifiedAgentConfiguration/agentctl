@@ -2,7 +2,7 @@ use super::home::{agent_home, dir_hash, ensure_home};
 use super::marketplaces::{
     applies, atomic_json, marketplace_marker, parse_native_json, read_marketplace_marker,
 };
-use crate::config::{Config, Plugin, ProjectPath};
+use crate::config::{version_matches, Config, Plugin, ProjectPath};
 use crate::{err, home, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,7 +22,7 @@ pub(super) fn path_for<'a>(
         .paths
         .iter()
         .filter_map(|project_path| {
-            let path = root.join(&project_path.path);
+            let path = crate::config::canonical(&root.join(&project_path.path)).ok()?;
             if directory.starts_with(&path) {
                 Some((path.components().count(), project_path))
             } else {
@@ -31,48 +31,6 @@ pub(super) fn path_for<'a>(
         })
         .max_by_key(|(depth, _)| *depth)
         .map(|(_, project_path)| project_path)
-}
-
-pub(super) fn plugins_for<'a>(config: &'a Config, root: &Path, directory: &Path) -> &'a [Plugin] {
-    if directory == root {
-        &config.manifest.project.plugins
-    } else {
-        path_for(config, root, directory)
-            .map(|path| path.plugins.as_slice())
-            .unwrap_or(&[])
-    }
-}
-
-fn version_parts(value: &str) -> Option<(u64, u64, u64)> {
-    let mut values = value.split('.');
-    let major = values.next()?.parse().ok()?;
-    let minor = values.next()?.parse().ok()?;
-    let patch = values.next()?.parse().ok()?;
-    if values.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
-}
-
-fn version_matches(requested: &str, actual: &str) -> bool {
-    if let Some(base) = requested.strip_prefix('^') {
-        let Some(lower) = version_parts(base) else {
-            return false;
-        };
-        let Some(version) = version_parts(actual) else {
-            return false;
-        };
-        let upper = if lower.0 > 0 {
-            (lower.0 + 1, 0, 0)
-        } else if lower.1 > 0 {
-            (0, lower.1 + 1, 0)
-        } else {
-            (0, 0, lower.2 + 1)
-        };
-        version >= lower && version < upper
-    } else {
-        actual == requested
-    }
 }
 
 fn plugin_version(
@@ -156,7 +114,10 @@ pub fn sync_plugins(
     config: &Config,
     names: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
-    let desired: Vec<&Plugin> = plugins_for(config, project_root, directory)
+    let desired: Vec<&Plugin> = config
+        .manifest
+        .project
+        .plugins
         .iter()
         .filter(|p| applies(&p.agents, agent))
         .collect();
@@ -286,7 +247,10 @@ pub fn plugins_current(
         return false;
     };
     let names: BTreeSet<_> = markets.into_iter().map(|m| m.native_name).collect();
-    let desired: Vec<&Plugin> = plugins_for(config, project_root, directory)
+    let desired: Vec<&Plugin> = config
+        .manifest
+        .project
+        .plugins
         .iter()
         .filter(|p| applies(&p.agents, agent))
         .collect();

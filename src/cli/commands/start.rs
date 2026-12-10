@@ -13,14 +13,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         args,
         format!("Selected project root {} via {reason}", root.display()),
     );
-    let workspace = match workspace::discover(args.workspace.as_deref(), &root) {
+    let workspace = match workspace::discover(&root) {
         Ok(value) => Some(value),
-        Err(error)
-            if args.workspace.is_none()
-                && error.message == "No workspace associated with this directory" =>
-        {
-            None
-        }
+        Err(error) if error.message == "No workspace associated with this directory" => None,
         Err(error) => return Err(error),
     };
     runtime::launch(

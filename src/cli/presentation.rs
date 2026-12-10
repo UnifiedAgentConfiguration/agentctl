@@ -26,11 +26,10 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
         return;
     }
     match command {
-        "init" | "setup" => changes(command, &data),
+        "init" | "setup" | "update" | "workspace cleanup" => changes(command, &data),
         "doctor" => doctor(&data),
-        "status" | "workspace info" => workspace(&data),
+        "workspace info" => workspace(&data),
         "workspace list" => workspace_list(&data),
-        "agent" => agents(&data),
         _ => println!(
             "{}",
             serde_json::to_string_pretty(&data).expect("serialize output")
@@ -42,6 +41,10 @@ fn changes(command: &str, data: &Value) {
     let title = match (command, data["dryRun"].as_bool()) {
         ("init", _) => "Private project initialized",
         ("setup", Some(true)) => "Workspace setup preview",
+        ("update", Some(true)) => "Workspace update preview",
+        ("update", _) => "Workspace update complete",
+        ("workspace cleanup", Some(true)) => "Workspace cleanup preview",
+        ("workspace cleanup", _) => "Workspace cleanup complete",
         _ => "Workspace setup complete",
     };
     format::heading(title);
@@ -143,6 +146,19 @@ fn workspace(data: &Value) {
             false,
         );
     }
+    if let Some(agents) = data["agents"].as_array() {
+        format::heading("Native agents");
+        for agent in agents {
+            let name = agent["id"].as_str().unwrap_or("unknown");
+            let configured = match agent["configured"].as_bool() {
+                Some(true) => "configured",
+                Some(false) => "not configured",
+                None => "configuration unavailable",
+            };
+            let executable = agent["executable"].as_str().unwrap_or("not found on PATH");
+            format::labeled(name, &format!("{configured}; {executable}"), false);
+        }
+    }
     println!();
 }
 
@@ -154,22 +170,17 @@ fn workspace_list(data: &Value) {
     }
     for entry in entries {
         let name = entry["projectId"].as_str().unwrap_or("unknown");
+        let private = entry["configRoot"].as_str().unwrap_or("unknown");
         let target = entry["targetRoot"].as_str().unwrap_or("not set up");
         format::success(name);
+        format::labeled("ID", entry["id"].as_str().unwrap_or("unknown"), false);
+        format::labeled("Private", private, false);
+        if entry["privateExists"] == false {
+            format::warning("Private directory is missing");
+        }
         format::labeled("Checkout", target, false);
-    }
-    println!();
-}
-
-fn agents(data: &Value) {
-    format::heading("Native agents");
-    for agent in data["agents"].as_array().expect("agents") {
-        let name = agent["id"].as_str().unwrap_or("unknown");
-        if let Some(executable) = agent["executable"].as_str() {
-            format::success(name);
-            format::labeled("Executable", executable, false);
-        } else {
-            format::warning(format!("{name} is not available on PATH"));
+        if entry["checkoutExists"] == false {
+            format::warning("Checkout directory is missing");
         }
     }
     println!();

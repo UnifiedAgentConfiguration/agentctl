@@ -1,10 +1,11 @@
 use super::marketplaces::{applies, marketplace_marker, marketplaces, read_marketplace_marker};
-use super::plugins::{plugin_marker, plugins_for, AppliedPlugin};
+use super::plugins::{plugin_marker, AppliedPlugin};
 use crate::config::{canonical, Config};
 use crate::{err, home, Result};
+use fs2::FileExt;
 use md5::{Digest, Md5};
 use serde_json::Value;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 pub fn dir_hash(directory: &Path) -> Result<String> {
@@ -20,6 +21,24 @@ pub fn agent_home(agent: &str, directory: &Path) -> Result<PathBuf> {
         .join(".agentctl")
         .join(agent)
         .join(dir_hash(directory)?))
+}
+
+pub(super) fn lock_project_home(directory: &Path) -> Result<File> {
+    let locks = home()?.join(".agentctl/state/runtime-locks");
+    let path = locks.join(dir_hash(directory)?);
+    let error = |e| {
+        err(19, format!("Cannot lock managed agent homes for {}: {e}. Retry after any other setup finishes.", directory.display()))
+    };
+    fs::create_dir_all(&locks).map_err(error)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(error)?;
+    file.try_lock_exclusive().map_err(error)?;
+    Ok(file)
 }
 
 fn ensure_claude_settings(path: &Path) -> Result<()> {
@@ -57,7 +76,7 @@ pub fn ensure_home(agent: &str, directory: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn claude_home_clean(directory: &Path, project_root: &Path, config: &Config) -> bool {
+pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
     let Ok(path) = agent_home("claude", directory) else {
         return false;
     };
@@ -68,7 +87,10 @@ pub fn claude_home_clean(directory: &Path, project_root: &Path, config: &Config)
         if !settings.exists() {
             return true;
         }
-        let expected_plugins = plugins_for(config, project_root, directory)
+        let expected_plugins = config
+            .manifest
+            .project
+            .plugins
             .iter()
             .filter(|plugin| applies(&plugin.agents, "claude"))
             .count();

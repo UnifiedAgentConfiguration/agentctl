@@ -1,8 +1,10 @@
-use super::state::{lock, save, Link, Workspace};
+use super::guidance::{self, read_optional};
+use super::skills;
+use super::state::{get, lock, save, CopyRecord, Link, Workspace};
 use crate::config::{canonical, git_source, inside, load, repository_source, Config, SpecSystem};
 use crate::{err, Result};
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,9 +47,6 @@ pub(super) fn project_roots(config: &Config, target: &Path) -> Result<Vec<PathBu
         for project in &config.manifest.project.paths {
             let relative = crate::config::safe_relative(&project.path, "project path")?;
             let root = canonical(&target.join(relative)).map_err(|e| err(11, format!("Project path '{}' is not available in checkout {}: {} Create the directory or remove the path from project.yaml.", project.path, target.display(), e.message)))?;
-            if root == target {
-                continue;
-            }
             if !inside(&root, target) || !root.is_dir() || !seen.insert(root.clone()) {
                 return Err(err(
                     11,
@@ -60,38 +59,20 @@ pub(super) fn project_roots(config: &Config, target: &Path) -> Result<Vec<PathBu
     Ok(roots)
 }
 
-pub(super) fn links(config: &Config, roots: &[PathBuf], target: &Path) -> Result<Vec<Link>> {
+pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &Path) -> Vec<Link> {
     let mut result = Vec::new();
-    for root in roots {
-        for (name, source, directory) in [
-            ("AGENTS.md", &config.agents_file, false),
-            ("CLAUDE.md", &config.claude_file, false),
-        ] {
-            let dest = root.join(name);
-            result.push(Link {
-                source: source.clone(),
-                relative: dest
-                    .strip_prefix(target)
-                    .expect("inside target")
-                    .to_path_buf(),
-                target: dest,
-                directory,
-            });
-        }
-        if config.manifest.project.specification.system == SpecSystem::Openspec {
-            let dest = root.join(&config.manifest.project.specification.path);
-            result.push(Link {
-                source: config.spec_dir.clone(),
-                relative: dest
-                    .strip_prefix(target)
-                    .expect("inside target")
-                    .to_path_buf(),
-                target: dest,
-                directory: true,
-            });
+    if config.manifest.project.specification.system == SpecSystem::Openspec {
+        for root in roots {
+            result.push(Link::new(
+                config.spec_dir.clone(),
+                root.join(&config.manifest.project.specification.path),
+                target,
+                true,
+                false,
+            ));
         }
     }
-    Ok(result)
+    result
 }
 
 pub(super) fn tracked(target: &Path, relative: &Path) -> Result<bool> {
@@ -107,7 +88,18 @@ pub(super) fn tracked(target: &Path, relative: &Path) -> Result<bool> {
         .arg(name)
         .output()
         .map_err(|e| err(11, format!("Cannot run git: {e}")))?;
-    Ok(output.status.success())
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(err(
+            14,
+            format!(
+                "Cannot check Git tracking for {}: {}",
+                relative.display(),
+                String::from_utf8_lossy(&output.stderr).trim(),
+            ),
+        )),
+    }
 }
 
 pub(super) fn exclude_path(target: &Path) -> Result<PathBuf> {
@@ -143,6 +135,26 @@ pub(super) fn exclusion(relative: &Path) -> Result<String> {
     Ok(output)
 }
 
+pub(super) fn exclusion_for_copy(relative: &Path) -> Result<String> {
+    let parts: Vec<_> = relative.components().collect();
+    for (index, part) in parts.iter().enumerate() {
+        if matches!(part.as_os_str().to_str(), Some(".agents" | ".claude"))
+            && parts
+                .get(index + 1)
+                .and_then(|part| part.as_os_str().to_str())
+                == Some("skills")
+            && parts.len() > index + 3
+        {
+            let mut skill_directory = PathBuf::new();
+            for component in &parts[..=index + 2] {
+                skill_directory.push(component.as_os_str());
+            }
+            return Ok(format!("{}/", exclusion(&skill_directory)?));
+        }
+    }
+    exclusion(relative)
+}
+
 pub(super) fn excluded(path: &Path, entry: &str) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
@@ -152,77 +164,292 @@ pub(super) fn excluded(path: &Path, entry: &str) -> Result<bool> {
     Ok(text.lines().any(|line| line == entry))
 }
 
-fn add_exclusion(path: &Path, entry: &str) -> Result<()> {
-    if excluded(path, entry)? {
-        return Ok(());
+fn shared_exclusions(target: &Path) -> bool {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(target)
+        .args(["worktree", "list", "--porcelain"])
+        .output();
+    !output.is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| line.starts_with("worktree "))
+                .count()
+                == 1
+    })
+}
+
+fn updated_exclusions(
+    path: &Path,
+    desired: &BTreeSet<String>,
+    previous: &BTreeSet<String>,
+    preserve_stale: bool,
+    changes: &mut Vec<String>,
+) -> Result<(FileEdit, BTreeSet<String>)> {
+    let original = read_optional(path)?;
+    let mut next = String::new();
+    let mut seen = BTreeSet::new();
+    // Only remove an exact line previously added by AgentCtl.
+    for line in original
+        .as_deref()
+        .unwrap_or_default()
+        .split_inclusive('\n')
+    {
+        let entry = line.trim_end_matches(['\r', '\n']);
+        if !preserve_stale
+            && previous.contains(entry)
+            && !desired.contains(entry)
+            && seen.insert(entry)
+        {
+            changes.push(format!("Remove stale Git exclusion {entry}"));
+            continue;
+        }
+        next.push_str(line);
     }
-    let old = if path.exists() {
-        fs::read_to_string(path).map_err(|e| err(14, e.to_string()))?
+    let mut owned = if preserve_stale {
+        previous.difference(desired).cloned().collect()
     } else {
-        String::new()
+        BTreeSet::new()
     };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| err(14, e.to_string()))?;
+    let present: BTreeSet<_> = next.lines().map(str::to_owned).collect();
+    for entry in desired {
+        if !present.contains(entry) {
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(entry);
+            next.push('\n');
+            changes.push(format!("exclude {entry}"));
+            owned.insert(entry.clone());
+        } else if previous.contains(entry) {
+            owned.insert(entry.clone());
+        }
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| err(14, e.to_string()))?;
-    if !old.is_empty() && !old.ends_with('\n') {
-        file.write_all(b"\n").map_err(|e| err(14, e.to_string()))?;
+    let next = if next.is_empty() && original.is_none() {
+        None
+    } else {
+        Some(next)
+    };
+    Ok((
+        FileEdit {
+            path: path.to_path_buf(),
+            previous: original,
+            next,
+        },
+        owned,
+    ))
+}
+
+fn symlink_destination(link: &Link) -> PathBuf {
+    if !link.relative_symlink {
+        return link.source.clone();
     }
-    file.write_all(format!("{entry}\n").as_bytes())
-        .map_err(|e| err(14, e.to_string()))?;
-    Ok(())
+    let parent = link.target.parent().expect("link parent");
+    let source: Vec<_> = link.source.components().collect();
+    let destination: Vec<_> = parent.components().collect();
+    let common = source
+        .iter()
+        .zip(&destination)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return link.source.clone();
+    }
+    let mut relative = PathBuf::new();
+    for _ in common..destination.len() {
+        relative.push("..");
+    }
+    for component in &source[common..] {
+        relative.push(component);
+    }
+    relative
+}
+
+fn link_matches(link: &Link) -> bool {
+    fs::read_link(&link.target).is_ok_and(|value| value == symlink_destination(link))
 }
 
 pub(super) fn link_valid(link: &Link) -> bool {
-    fs::symlink_metadata(&link.target)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-        && fs::read_link(&link.target).ok().as_ref() == Some(&link.source)
-        && link.target.exists()
+    link_matches(link) && link.target.exists()
 }
 
-fn validate_link(link: &Link, old: &[Link], target: &Path) -> Result<()> {
-    if tracked(target, &link.relative)? {
-        return Err(err(
+fn exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+}
+
+pub(super) fn validate_parent(path: &Path, root: &Path) -> Result<()> {
+    let relative = path.strip_prefix(root).map_err(|_| {
+        err(
             14,
-            format!("Destination {} is tracked by Git. Remove or relocate the project-owned file before setup; AgentCtl will not replace it.", link.target.display()),
-        ));
+            format!("{} escapes {}.", path.display(), root.display()),
+        )
+    })?;
+    let mut directory = root.to_path_buf();
+    for component in relative.parent().expect("relative parent").components() {
+        directory.push(component);
+        match fs::symlink_metadata(&directory) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            _ => return Err(err(14, format!("Destination parent {} is not a real directory. Review it before rerunning setup.", directory.display()))),
+        }
     }
-    let parent = canonical(link.target.parent().expect("link parent"))?;
-    if !inside(&parent, target) {
-        return Err(err(14, "Link parent escapes repository"));
-    }
-    if fs::symlink_metadata(&link.target).is_ok()
-        && !(link_valid(link)
-            && old
-                .iter()
-                .any(|prior| prior.target == link.target && prior.source == link.source))
-    {
+    Ok(())
+}
+
+pub(super) fn validate_checkout_path(path: &Path, relative: &Path, target: &Path) -> Result<()> {
+    validate_parent(path, target)?;
+    if tracked(target, relative)? {
         return Err(err(
             14,
             format!(
-                "Destination {} already exists or its symlink was changed. Review it and remove it manually before rerunning setup; AgentCtl will not overwrite it.",
-                link.target.display()
+                "Destination {} is tracked by Git. Relocate the project-owned file before setup.",
+                path.display()
             ),
         ));
     }
     Ok(())
 }
 
+fn validate_link(link: &Link, old: &[Link], target: &Path) -> Result<()> {
+    validate_checkout_path(&link.target, &link.relative, target)?;
+    if exists(&link.target)?
+        && !old
+            .iter()
+            .any(|prior| prior.target == link.target && link_matches(prior))
+    {
+        return Err(err(14, format!("Destination {} exists and is unowned or its symlink was changed. Review it and remove it manually before rerunning setup.", link.target.display())));
+    }
+    Ok(())
+}
+
+fn ensure_parent(path: &Path) -> Result<()> {
+    fs::create_dir_all(path.parent().expect("destination parent"))
+        .map_err(|e| err(14, format!("Cannot prepare {}: {e}", path.display())))
+}
+
 fn create_link(link: &Link) -> Result<()> {
+    ensure_parent(&link.target)?;
+    let source = symlink_destination(link);
     #[cfg(unix)]
-    let outcome = std::os::unix::fs::symlink(&link.source, &link.target);
+    let outcome = std::os::unix::fs::symlink(&source, &link.target);
     #[cfg(windows)]
     let outcome = if link.directory {
-        std::os::windows::fs::symlink_dir(&link.source, &link.target)
+        std::os::windows::fs::symlink_dir(&source, &link.target)
     } else {
-        std::os::windows::fs::symlink_file(&link.source, &link.target)
+        std::os::windows::fs::symlink_file(&source, &link.target)
     };
-    outcome.map_err(|e| err(14, format!("Cannot create {} -> {}: {e}. On Windows enable Developer Mode or symlink privileges.", link.target.display(), link.source.display())))
+    outcome.map_err(|e| {
+        err(
+            14,
+            format!(
+                "Cannot create {} -> {}: {e}. Enable symlink support and privileges, then retry.",
+                link.target.display(),
+                link.source.display()
+            ),
+        )
+    })
+}
+
+pub(super) fn read_copy(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read(path)
+            .map(Some)
+            .map_err(|e| err(14, format!("Cannot read {}: {e}", path.display()))),
+        Ok(_) => Err(err(
+            14,
+            format!(
+                "{} exists and is not a regular file. Review this destination before setup.",
+                path.display()
+            ),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+}
+
+fn write_copy(path: &Path, value: &[u8], previous: Option<&[u8]>) -> Result<()> {
+    ensure_parent(path)?;
+    let error = |e| err(14, format!("Cannot update {}: {e}", path.display()));
+    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("destination parent"))
+        .map_err(error)?;
+    temporary.write_all(value).map_err(error)?;
+    if previous.is_some() {
+        temporary
+            .as_file()
+            .set_permissions(fs::metadata(path).map_err(error)?.permissions())
+            .map_err(error)?;
+    }
+    if read_copy(path)?.as_deref() != previous {
+        return Err(err(
+            14,
+            format!(
+                "{} changed during setup. Review it and retry.",
+                path.display()
+            ),
+        ));
+    }
+    if previous.is_some() {
+        temporary.persist(path).map_err(|e| error(e.error))?;
+    } else {
+        temporary
+            .persist_noclobber(path)
+            .map_err(|e| error(e.error))?;
+    }
+    Ok(())
+}
+
+fn remove_link(link: &Link) -> Result<()> {
+    #[cfg(unix)]
+    let result = fs::remove_file(&link.target);
+    #[cfg(windows)]
+    let result = if link.directory {
+        fs::remove_dir(&link.target)
+    } else {
+        fs::remove_file(&link.target)
+    };
+    result.map_err(|e| {
+        err(
+            14,
+            format!("Cannot remove stale link {}: {e}", link.target.display()),
+        )
+    })
+}
+
+struct FileEdit {
+    path: PathBuf,
+    previous: Option<String>,
+    next: Option<String>,
+}
+
+struct CopyEdit {
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+    next: Option<Vec<u8>>,
+}
+
+fn remove_empty_skill_folders(path: &Path, target: &Path) {
+    let relative = path.strip_prefix(target).expect("checkout copy");
+    let parts: Vec<_> = relative.components().collect();
+    if let Some(index) = parts.windows(2).position(|pair| {
+        matches!(pair[0].as_os_str().to_str(), Some(".agents" | ".claude"))
+            && pair[1].as_os_str() == "skills"
+    }) {
+        let minimum = target.components().count() + index + 3;
+        let mut current = path.parent();
+        while let Some(directory) =
+            current.filter(|directory| directory.components().count() >= minimum)
+        {
+            if fs::remove_dir(directory).is_err() {
+                break;
+            }
+            current = directory.parent();
+        }
+    }
 }
 
 pub fn setup(
@@ -247,32 +474,44 @@ pub fn setup(
         return Err(err(11, format!("Setup target {} is not the Git worktree root. Pass the repository root directory to --target.", target.display())));
     }
     remote_matches(&target, &repository_source(&config)?)?;
+    let _guard = if dry_run {
+        None
+    } else {
+        Some(lock(workspace)?)
+    };
+    let latest = get(&config.root)?;
+    let workspace = latest.as_ref().unwrap_or(workspace);
+    if workspace
+        .target_root
+        .as_ref()
+        .is_some_and(|previous| previous != &target)
+    {
+        return Err(err(10, "This private project is already bound to another checkout. Use that checkout, or remove its machine-local workspace state after reviewing existing links before binding a new target."));
+    }
     let roots = project_roots(&config, &target)?;
-    let desired = links(&config, &roots, &target)?;
-    if let Some(previous) = &workspace.target_root {
-        if previous != &target {
-            return Err(err(
-                10,
-                "This private project is already bound to another checkout. Use that checkout, or remove its machine-local workspace state after reviewing existing links before binding a new target.",
-            ));
-        }
-        if workspace.links.iter().any(|old| {
-            !desired
-                .iter()
-                .any(|new| old.target == new.target && old.source == new.source)
-        }) {
-            return Err(err(
-                14,
-                "The desired link set changed from the installed workspace. Review existing links and remove stale managed links before rerunning setup.",
+    let mode = if dry_run {
+        skills::ResolveMode::Preview
+    } else {
+        skills::ResolveMode::Setup
+    };
+    let resolved = skills::resolve(&config, &roots, mode)?;
+    let planned = guidance::plan(&config, &roots, &resolved)?;
+    let desired = specification_links(&config, &roots, &target);
+    let exclude = exclude_path(&target)?;
+    let mut changes = Vec::new();
+    if dry_run {
+        for scope in &resolved.selections {
+            changes.push(format!(
+                "Resolved {}: skills [{}]",
+                scope.path,
+                scope.skills.keys().cloned().collect::<Vec<_>>().join(", ")
             ));
         }
     }
-    let exclude = exclude_path(&target)?;
+    let mut exclusions = BTreeSet::new();
     for link in &desired {
         validate_link(link, &workspace.links, &target)?;
-    }
-    let mut changes = Vec::new();
-    for link in &desired {
+        exclusions.insert(exclusion(&link.relative)?);
         if !link_valid(link) {
             changes.push(format!(
                 "link {} -> {}",
@@ -280,29 +519,189 @@ pub fn setup(
                 link.source.display()
             ));
         }
-        let entry = exclusion(&link.relative)?;
-        if !excluded(&exclude, &entry)? {
-            changes.push(format!("exclude {entry}"));
+    }
+    let stale_links: Vec<_> = workspace
+        .links
+        .iter()
+        .filter(|old| !desired.contains(old))
+        .collect();
+    for link in &stale_links {
+        validate_link(link, &workspace.links, &target)?;
+        if exists(&link.target)? {
+            changes.push(format!(
+                "Remove stale managed link {}",
+                link.target.display()
+            ));
         }
     }
+
+    let mut edits = Vec::new();
+    let mut copies = Vec::new();
+    for (path, next) in &planned {
+        let relative = path.strip_prefix(&target).expect("checkout copy");
+        if desired
+            .iter()
+            .any(|link| path.starts_with(&link.target) || link.target.starts_with(path))
+        {
+            return Err(err(
+                14,
+                format!(
+                    "Copied file {} conflicts with the specification mapping.",
+                    path.display()
+                ),
+            ));
+        }
+        let replacing_link = stale_links
+            .iter()
+            .any(|link| path.starts_with(&link.target) && link_matches(link));
+        let previous = if replacing_link {
+            if tracked(&target, relative)? {
+                return Err(err(
+                    14,
+                    format!("Destination {} is tracked by Git.", path.display()),
+                ));
+            }
+            None
+        } else {
+            validate_checkout_path(path, relative, &target)?;
+            read_copy(path)?
+        };
+        if let Some(data) = &previous {
+            if !workspace
+                .copies
+                .iter()
+                .any(|record| record.path == *path && record.matches(data))
+            {
+                return Err(err(14, format!("Destination {} is unowned or its contents changed. Review it before rerunning setup.", path.display())));
+            }
+        }
+        copies.push(CopyRecord::new(path.clone(), next));
+        if previous.as_deref() != Some(next.as_slice()) {
+            changes.push(format!("Copy {}", path.display()));
+            edits.push(CopyEdit {
+                path: path.clone(),
+                previous,
+                next: Some(next.clone()),
+            });
+        }
+        exclusions.insert(exclusion_for_copy(relative)?);
+    }
+    let stale_files = workspace
+        .copies
+        .iter()
+        .filter(|record| !planned.contains_key(&record.path))
+        .cloned()
+        .chain(
+            workspace
+                .generated
+                .iter()
+                .filter(|old| old.path.starts_with(&target))
+                .map(|old| CopyRecord::new(old.path.clone(), old.content.as_bytes())),
+        );
+    for stale in stale_files {
+        let relative = stale
+            .path
+            .strip_prefix(&target)
+            .map_err(|_| err(14, "Recorded copy escapes checkout."))?;
+        validate_checkout_path(&stale.path, relative, &target)?;
+        let previous = read_copy(&stale.path)?;
+        if let Some(data) = &previous {
+            if !stale.matches(data) {
+                return Err(err(
+                    14,
+                    format!(
+                        "Stale managed file {} was modified. Review it before rerunning setup.",
+                        stale.path.display()
+                    ),
+                ));
+            }
+            changes.push(format!(
+                "Remove stale managed copy {}",
+                stale.path.display()
+            ));
+            edits.push(CopyEdit {
+                path: stale.path,
+                previous,
+                next: None,
+            });
+        }
+    }
+    let preserve_stale_exclusions =
+        !workspace.exclusions.is_subset(&exclusions) && shared_exclusions(&target);
+    let (exclude_edit, owned_exclusions) = updated_exclusions(
+        &exclude,
+        &exclusions,
+        &workspace.exclusions,
+        preserve_stale_exclusions,
+        &mut changes,
+    )?;
+
     let mut updated = workspace.clone();
     updated.repository_source = repository_source(&config)?;
     updated.manifest_digest = config.digest;
     updated.target_root = Some(target.clone());
     updated.project_roots = roots;
     updated.links = desired;
+    updated.generated.clear();
+    updated.copies = copies;
+    updated.selections = resolved.selections;
+    updated.exclusions = owned_exclusions;
     if dry_run {
         return Ok((updated, changes));
     }
-    let _guard = lock(workspace)?;
-    for link in &updated.links {
-        validate_link(link, &workspace.links, &target)?;
+
+    // Record completed ownership changes as they happen so interrupted setup can be retried.
+    let mut applied = workspace.clone();
+    applied.target_root = Some(target.clone());
+    for stale in stale_links {
+        validate_link(stale, &workspace.links, &target)?;
+        if link_matches(stale) {
+            remove_link(stale)?;
+        }
+        applied.links.retain(|owned| owned != stale);
+        save(&applied)?;
+    }
+    for edit in edits {
+        let relative = edit.path.strip_prefix(&target).expect("checkout copy");
+        validate_checkout_path(&edit.path, relative, &target)?;
+        if let Some(next) = &edit.next {
+            write_copy(&edit.path, next, edit.previous.as_deref())?;
+        } else {
+            if read_copy(&edit.path)? != edit.previous {
+                return Err(err(
+                    14,
+                    format!(
+                        "{} changed during setup. Review it and retry.",
+                        edit.path.display()
+                    ),
+                ));
+            }
+            fs::remove_file(&edit.path)
+                .map_err(|e| err(14, format!("Cannot remove {}: {e}", edit.path.display())))?;
+            remove_empty_skill_folders(&edit.path, &target);
+        }
+        applied.generated.retain(|owned| owned.path != edit.path);
+        applied.copies.retain(|owned| owned.path != edit.path);
+        if let Some(copy) = updated.copies.iter().find(|copy| copy.path == edit.path) {
+            applied.copies.push(copy.clone());
+        }
+        save(&applied)?;
     }
     for link in &updated.links {
         if !link_valid(link) {
             create_link(link)?;
+            applied.links.push(link.clone());
+            save(&applied)?;
         }
-        add_exclusion(&exclude, &exclusion(&link.relative)?)?;
+    }
+    if exclude_edit.next != exclude_edit.previous {
+        if let Some(next) = &exclude_edit.next {
+            write_copy(
+                &exclude_edit.path,
+                next.as_bytes(),
+                exclude_edit.previous.as_deref().map(str::as_bytes),
+            )?;
+        }
     }
     save(&updated)?;
     Ok((updated, changes))

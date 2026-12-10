@@ -1,0 +1,209 @@
+use super::mapping::validate_parent;
+use super::skills::{Resolved, Selection};
+use crate::config::Config;
+use crate::{err, Result};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(super) fn read_optional(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|e| err(14, format!("Cannot read {}: {e}", path.display()))),
+        Ok(_) => Err(err(14, format!("{} already exists and is not a regular file. Review this destination before setup.", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+}
+
+fn contents(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read(path)
+            .map(Some)
+            .map_err(|e| err(14, format!("Cannot read template {}: {e}", path.display()))),
+        Ok(_) => Err(err(
+            14,
+            format!(
+                "Instruction template {} must be a regular file.",
+                path.display()
+            ),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(
+            14,
+            format!("Cannot inspect template {}: {e}", path.display()),
+        )),
+    }
+}
+
+fn table_value(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('`', "\\`")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn guidance(config: &Config, selection: &Selection, resolved: &Resolved) -> String {
+    let scope = if selection.path == "." {
+        "the repository root".to_owned()
+    } else {
+        format!("`{}/`", selection.path)
+    };
+    let mut table = format!(
+        "## Skill rules and scope (required)\n\nFor tasks affecting files in {scope}, use only skills from the allowed root plugins and standalone skills listed below. Do not use any other skill, including personal skills or skills from another project path, even if your agent has loaded them. A plugin-bundled skill is allowed only if its root plugin is listed below and installed for your agent. Read the relevant `SKILL.md` before using an allowed skill. If a selected path skill is not in your automatically loaded skill list, read its `<declared-scope>/.agents/skills/<skill-name>/SKILL.md` (Codex) or `<declared-scope>/.claude/skills/<skill-name>/SKILL.md` (Claude Code) directly. For repository-wide skills, omit `<declared-scope>/`.\n\n### Allowed root plugins\n\n| Plugin | Agents |\n| --- | --- |\n"
+    );
+    if config.manifest.project.plugins.is_empty() {
+        table.push_str("| None | — |\n");
+    }
+    for plugin in &config.manifest.project.plugins {
+        let agents = if plugin.agents.is_empty() {
+            config.manifest.agents.join(", ")
+        } else {
+            plugin.agents.join(", ")
+        };
+        table.push_str(&format!(
+            "| {} | {} |\n",
+            table_value(&plugin.id),
+            table_value(&agents)
+        ));
+    }
+    table.push_str("\n### Allowed standalone skills\n\n| Skill | Description | Declared scope | Source |\n| --- | --- | --- | --- |\n");
+    if selection.skills.is_empty() {
+        table.push_str("| None | — | — | — |\n");
+    }
+    for skill in selection.skills.values() {
+        let scope = if skill.scope == "." {
+            "Repository-wide"
+        } else {
+            &skill.scope
+        };
+        table.push_str(&format!(
+            "| {} | {} | {} | {} |\n",
+            table_value(&skill.name),
+            table_value(&skill.description),
+            table_value(scope),
+            table_value(&format!(
+                "{}: {}",
+                skill.source_kind, skill.source_reference
+            )),
+        ));
+    }
+    let mut forbidden = BTreeSet::new();
+    for other in &resolved.selections {
+        for skill in other.skills.values() {
+            if skill.scope != "." && !selection.skills.contains_key(&skill.name) {
+                forbidden.insert((skill.name.as_str(), skill.scope.as_str()));
+            }
+        }
+    }
+    table.push_str("\n### Skills from other paths: do not use here\n\nThese skills are excluded for this scope, even if they are visible or automatically loaded.\n\n| Skill | Declared scope |\n| --- | --- |\n");
+    if forbidden.is_empty() {
+        table.push_str("| None | — |\n");
+    }
+    for (name, scope) in forbidden {
+        table.push_str(&format!(
+            "| {} | {} |\n",
+            table_value(name),
+            table_value(scope)
+        ));
+    }
+    table
+}
+
+pub(super) fn plan(
+    config: &Config,
+    roots: &[PathBuf],
+    resolved: &Resolved,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let mut artifacts = BTreeMap::new();
+    let codex = config.manifest.agents.iter().any(|agent| agent == "codex");
+    let claude = config
+        .manifest
+        .agents
+        .iter()
+        .any(|agent| agent == "claude-code");
+    for (root, selection) in roots.iter().zip(&resolved.selections) {
+        let directory = config.root.join("instructions").join(&selection.path);
+        let agents_template = directory.join("AGENTS.md");
+        validate_parent(&agents_template, &config.root)?;
+        let base = contents(&agents_template)?;
+        if base.is_some()
+            || !selection.skills.is_empty()
+            || (selection.path == "." && !config.manifest.project.plugins.is_empty())
+        {
+            let mut instructions = base.unwrap_or_default();
+            if !instructions.is_empty() {
+                if !instructions.ends_with(b"\n") {
+                    instructions.push(b'\n');
+                }
+                instructions.push(b'\n');
+            }
+            instructions.extend(guidance(config, selection, resolved).into_bytes());
+            artifacts.insert(root.join("AGENTS.md"), instructions);
+            if claude {
+                artifacts.insert(root.join("CLAUDE.md"), b"@AGENTS.md\n".to_vec());
+            }
+        }
+        let templates = match fs::read_dir(&directory) {
+            Ok(templates) => Some(templates),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(err(
+                    14,
+                    format!(
+                        "Cannot read instruction directory {}: {e}",
+                        directory.display()
+                    ),
+                ))
+            }
+        };
+        if let Some(templates) = templates {
+            for template in templates {
+                let template = template.map_err(|e| {
+                    err(
+                        14,
+                        format!(
+                            "Cannot read instruction directory {}: {e}",
+                            directory.display()
+                        ),
+                    )
+                })?;
+                let name = template.file_name();
+                if name == "AGENTS.md"
+                    || name == "CLAUDE.md"
+                    || template.path().extension().is_none_or(|ext| ext != "md")
+                {
+                    continue;
+                }
+                if let Some(bytes) = contents(&template.path())? {
+                    artifacts.insert(root.join(name), bytes);
+                }
+            }
+        }
+        for skill in selection
+            .skills
+            .values()
+            .filter(|skill| skill.scope == selection.path)
+        {
+            for (enabled, directory) in [(codex, ".agents/skills"), (claude, ".claude/skills")] {
+                if enabled {
+                    for (file, bytes) in &resolved.files[&skill.identity] {
+                        artifacts.insert(
+                            root.join(directory).join(&skill.name).join(file),
+                            bytes.clone(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(artifacts)
+}

@@ -1,16 +1,12 @@
-# Shared project instructions
-
-## Purpose
-
-Demonstrate that one private instruction source is visible in both example modules.
+# Shared instructions
 
 ## Requirements
 
-### Requirement: Shared instructions stay visible
+### Requirement: Copy and augment private instruction templates
 
-Both example modules SHALL use the same private `AGENTS.md` source.
+The demo checkout SHALL use `instructions/AGENTS.md` from the private configuration as the root instruction template. AgentCtl SHALL append a table of active standalone skills to generated instructions. The private template SHALL remain unchanged.
 
-#### Scenario: Edit the private instruction file
+#### Scenario: Update private guidance
 
-- **WHEN** the private `AGENTS.md` is changed after setup
-- **THEN** the linked file in each example module shows the change
+- **WHEN** `instructions/AGENTS.md` changes after setup
+- **THEN** doctor reports drift and setup updates the managed checkout copy

@@ -3,20 +3,70 @@ use crate::{err, home, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
     pub source: PathBuf,
     pub target: PathBuf,
     pub directory: bool,
     pub relative: PathBuf,
+    #[serde(default)]
+    pub relative_symlink: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Link {
+    pub(super) fn new(
+        source: PathBuf,
+        target: PathBuf,
+        root: &Path,
+        directory: bool,
+        relative_symlink: bool,
+    ) -> Self {
+        Self {
+            relative: target
+                .strip_prefix(root)
+                .expect("inside checkout")
+                .to_path_buf(),
+            source,
+            target,
+            directory,
+            relative_symlink,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Generated {
+    pub path: PathBuf,
+    pub content: String,
+    pub block: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CopyRecord {
+    pub path: PathBuf,
+    pub digest: String,
+}
+
+impl CopyRecord {
+    pub(super) fn new(path: PathBuf, contents: &[u8]) -> Self {
+        Self {
+            path,
+            digest: format!("{:x}", Sha256::digest(contents)),
+        }
+    }
+
+    pub(super) fn matches(&self, contents: &[u8]) -> bool {
+        self.digest == format!("{:x}", Sha256::digest(contents))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub schema_version: u32,
@@ -28,6 +78,95 @@ pub struct Workspace {
     pub target_root: Option<PathBuf>,
     pub project_roots: Vec<PathBuf>,
     pub links: Vec<Link>,
+    #[serde(default)]
+    pub generated: Vec<Generated>,
+    #[serde(default)]
+    pub copies: Vec<CopyRecord>,
+    #[serde(default)]
+    pub selections: Vec<super::skills::Selection>,
+    #[serde(default)]
+    pub exclusions: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathStatus {
+    pub private_exists: bool,
+    pub checkout_exists: Option<bool>,
+}
+
+fn directory_exists(path: &Path) -> Result<bool> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(err(
+            10,
+            format!("Cannot inspect workspace path {}: {error}", path.display()),
+        )),
+    }
+}
+
+pub fn path_status(workspace: &Workspace) -> Result<PathStatus> {
+    Ok(PathStatus {
+        private_exists: directory_exists(&workspace.config_root)?,
+        checkout_exists: workspace
+            .target_root
+            .as_ref()
+            .map(|path| directory_exists(path))
+            .transpose()?,
+    })
+}
+
+pub fn cleanup(dry_run: bool) -> Result<Vec<Workspace>> {
+    let mut stale = Vec::new();
+    for candidate in list()? {
+        let status = path_status(&candidate)?;
+        if status.private_exists && status.checkout_exists != Some(false) {
+            continue;
+        }
+        if dry_run {
+            stale.push(candidate);
+            continue;
+        }
+        let _guard = lock(&candidate)?;
+        let path = state_path(&candidate)?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(err(
+                    10,
+                    format!(
+                        "Cannot read workspace registration {}: {error}",
+                        path.display()
+                    ),
+                ))
+            }
+        };
+        let current: Workspace = serde_json::from_slice(&bytes)
+            .map_err(|error| err(10, format!("Invalid workspace registration: {error}")))?;
+        if current.id != candidate.id || current.config_root != candidate.config_root {
+            return Err(err(
+                10,
+                "Workspace registration changed during cleanup. Retry.",
+            ));
+        }
+        let status = path_status(&current)?;
+        if status.private_exists && status.checkout_exists != Some(false) {
+            continue;
+        }
+        fs::remove_file(&path).map_err(|error| {
+            err(
+                10,
+                format!(
+                    "Cannot remove workspace registration {}: {error}",
+                    path.display()
+                ),
+            )
+        })?;
+        stale.push(current);
+    }
+    Ok(stale)
 }
 
 pub fn id(root: &Path) -> Result<String> {
@@ -47,14 +186,18 @@ fn state_path(workspace: &Workspace) -> Result<PathBuf> {
 
 pub(super) fn save(workspace: &Workspace) -> Result<()> {
     let path = state_path(workspace)?;
+    let mut contents = serde_json::to_vec_pretty(workspace)
+        .map_err(|e| err(1, format!("Cannot serialize workspace: {e}")))?;
+    contents.push(b'\n');
+    if fs::read(&path).is_ok_and(|previous| previous == contents) {
+        return Ok(());
+    }
     fs::create_dir_all(path.parent().expect("state parent"))
         .map_err(|e| err(1, format!("Cannot create state directory: {e}")))?;
     let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("state parent"))
         .map_err(|e| err(1, format!("Cannot stage workspace state: {e}")))?;
-    serde_json::to_writer_pretty(&mut temporary, workspace)
-        .map_err(|e| err(1, format!("Cannot serialize workspace: {e}")))?;
     temporary
-        .write_all(b"\n")
+        .write_all(&contents)
         .map_err(|e| err(1, format!("Cannot write workspace: {e}")))?;
     temporary
         .persist(path)
@@ -98,6 +241,10 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         target_root: None,
         project_roots: Vec::new(),
         links: Vec::new(),
+        generated: Vec::new(),
+        copies: Vec::new(),
+        selections: Vec::new(),
+        exclusions: BTreeSet::new(),
     };
     Ok(workspace)
 }
@@ -154,10 +301,7 @@ pub fn list() -> Result<Vec<Workspace>> {
     Ok(values)
 }
 
-pub fn discover(selector: Option<&Path>, cwd: &Path) -> Result<Workspace> {
-    if let Some(root) = selector {
-        return get(root)?.ok_or_else(|| err(10, format!("No workspace registration for {}. Run 'agentctl setup {} --target CODE_DIR' first.", root.display(), root.display())));
-    }
+pub fn discover(cwd: &Path) -> Result<Workspace> {
     let cwd = canonical(cwd)?;
     let matches: Vec<_> = list()?
         .into_iter()
@@ -173,7 +317,7 @@ pub fn discover(selector: Option<&Path>, cwd: &Path) -> Result<Workspace> {
         1 => Ok(matches.into_iter().next().expect("one workspace")),
         _ => Err(err(
             10,
-            "Multiple workspaces match this directory. Pass --workspace PRIVATE_DIR to select one.",
+            "Multiple workspaces match this directory. Enter a specific checkout or private project directory.",
         )),
     }
 }

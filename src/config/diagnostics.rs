@@ -1,17 +1,17 @@
 use crate::{err, AppError, ErrorContext};
 use std::path::Path;
 
-pub(super) struct ConfigSource<'a> {
+pub(crate) struct ConfigSource<'a> {
     path: &'a Path,
     text: &'a str,
 }
 
 impl<'a> ConfigSource<'a> {
-    pub(super) fn new(path: &'a Path, text: &'a str) -> Self {
+    pub(crate) fn new(path: &'a Path, text: &'a str) -> Self {
         Self { path, text }
     }
 
-    pub(super) fn issue(
+    pub(crate) fn issue(
         &self,
         field: &str,
         found: impl Into<String>,
@@ -32,7 +32,7 @@ impl<'a> ConfigSource<'a> {
             })
     }
 
-    pub(super) fn syntax(&self, error: serde_yaml::Error) -> AppError {
+    pub(crate) fn syntax(&self, error: serde_yaml::Error) -> AppError {
         let detail = error.to_string();
         let line = error.location().map(|location| location.line());
         let missing = detail

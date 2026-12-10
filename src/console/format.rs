@@ -78,8 +78,7 @@ pub fn error_title<'a>(error: &'a AppError, command: Option<&str>) -> &'a str {
         Some("setup") => "Project setup error",
         Some("start") => "Agent start error",
         Some("doctor") => "Workspace diagnostics error",
-        Some("status") | Some("workspace") => "Workspace error",
-        Some("agent") => "Agent inspection error",
+        Some("workspace") => "Workspace error",
         _ if error.code == 2 => "Command usage error",
         _ => "AgentCtl error",
     })

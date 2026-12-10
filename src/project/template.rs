@@ -52,7 +52,9 @@ pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
             answers
                 .paths
                 .iter()
-                .map(|path| format!("    - path: {path:?}\n      plugins: []"))
+                .map(|path| format!(
+                    "    - path: {path:?}\n      # skills:\n      #   - type: github\n      #     source: owner/skills\n      #     name: frontend-workflow"
+                ))
                 .collect::<Vec<_>>()
                 .join("\n")
         )
@@ -94,35 +96,45 @@ project:
     path: {specification_path}  # Directory in this private project
     type: {specification_type}  # openspec | speckit
     # version: 1.15.0          # Informational until tool-version provisioning is defined
-  plugins: []                  # Optional plugins for the repository root
+  plugins: []                  # Optional project-wide plugins
   # - id: spring-boot@native-marketplace-name
   #   version: ^2.1.0          # Optional local check after native installation
   #   agents: [codex]          # Optional; omit for both agents
+  skills: []
+  # - type: local
+  #   source: ./skills
+  #   name: domain-context
   # Empty paths means a single project at the repository root.
   paths: {paths_yaml}
   # - path: frontend           # Directory relative to the code repository root
   #   environmentVariables: []
-  #   plugins: []
-  #   # - id: frontend-react@native-marketplace-name
-  #   #   version: ^1.4.0      # Optional local check after native installation
-  #   #   agents: [codex]      # Optional; omit for both agents
+  #   skills:
+  #     - type: github
+  #       source: owner/skills
+  #       name: frontend-workflow
 "#
     );
     let mut changes = Vec::new();
-    let agents = root.join("AGENTS.md");
-    if !agents.exists() {
+    let instructions = root.join("instructions");
+    match fs::symlink_metadata(&instructions) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&instructions)
+            .map_err(|e| err(14, format!("Cannot create {}: {e}", instructions.display())))?,
+        _ => {
+            return Err(err(
+                14,
+                format!("{} must be a regular directory.", instructions.display()),
+            ))
+        }
+    }
+    let agents = instructions.join("AGENTS.md");
+    if fs::symlink_metadata(&agents).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         fs::write(
             &agents,
             "# Project instructions\n\nAdd the shared project rules here.\n",
         )
         .map_err(|e| err(14, format!("Cannot create {}: {e}", agents.display())))?;
         changes.push(format!("Created shared instructions {}", agents.display()));
-    }
-    let claude = root.join("CLAUDE.md");
-    if !claude.exists() {
-        fs::write(&claude, "@AGENTS.md\n")
-            .map_err(|e| err(14, format!("Cannot create {}: {e}", claude.display())))?;
-        changes.push(format!("Created Claude import {}", claude.display()));
     }
     let specs = root.join(&specification_path);
     if !specs.exists() {
@@ -137,6 +149,15 @@ project:
         changes.push(format!(
             "Created specification directory {}",
             specs.display()
+        ));
+    }
+    let skills = root.join("skills");
+    if !skills.is_dir() {
+        fs::create_dir_all(&skills)
+            .map_err(|e| err(14, format!("Cannot create {}: {e}", skills.display())))?;
+        changes.push(format!(
+            "Created private skills directory {}",
+            skills.display()
         ));
     }
     fs::write(&manifest, template)

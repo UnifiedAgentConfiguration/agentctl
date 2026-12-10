@@ -1,97 +1,154 @@
+use super::guidance;
 use super::mapping::{
-    exclude_path, excluded, exclusion, link_valid, links, project_roots, remote_matches, tracked,
+    exclude_path, excluded, exclusion, exclusion_for_copy, link_valid, project_roots, read_copy,
+    remote_matches, specification_links, validate_checkout_path,
 };
-use super::state::Workspace;
+use super::skills;
+use super::state::{CopyRecord, Workspace};
 use crate::config::{load, repository_source};
-use crate::Result;
+use crate::{Check, Result};
 
-pub fn doctor(workspace: &Workspace) -> Result<(Vec<crate::Check>, i32)> {
-    let config = load(&workspace.config_root)?;
+pub fn doctor(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
+    check_workspace(workspace, skills::ResolveMode::Preview)
+}
+
+pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
+    let (_, code) = check_workspace(
+        workspace,
+        skills::ResolveMode::Installed(&workspace.selections),
+    )?;
+    Ok(code)
+}
+
+fn check_workspace(
+    workspace: &Workspace,
+    mode: skills::ResolveMode<'_>,
+) -> Result<(Vec<Check>, i32)> {
+    let config = load(&workspace.config_root).map_err(|mut error| {
+        error.code = 17;
+        error
+    })?;
     let mut checks = Vec::new();
-    let target = match &workspace.target_root {
-        Some(target) => target,
-        None => {
-            checks.push(crate::Check::fail(
+    let Some(target) = &workspace.target_root else {
+        return Ok((
+            vec![Check::fail(
                 "workspace.target",
                 "Run agentctl setup --target <repo>",
-            ));
+            )],
+            17,
+        ));
+    };
+    checks.push(Check::new(
+        "workspace.source",
+        repository_source(&config)? == workspace.repository_source,
+        "Repository source matches workspace state. Run agentctl update after correcting the checkout origin or project.repository.",
+    ));
+    checks.push(Check::new(
+        "workspace.manifest",
+        config.digest == workspace.manifest_digest,
+        "Project manifest matches installed state. Run agentctl update after editing project.yaml.",
+    ));
+    checks.push(Check::new(
+        "repository.origin",
+        remote_matches(target, &repository_source(&config)?).is_ok(),
+        "Target Git origin matches project.repository. Correct the origin or project.yaml if this fails.",
+    ));
+    let roots = match project_roots(&config, target) {
+        Ok(roots) => roots,
+        Err(error) => {
+            checks.push(Check::fail("workspace.layout", error.message));
             return Ok((checks, 17));
         }
     };
-    checks.push(crate::Check::new(
-        "workspace.source",
-        repository_source(&config)? == workspace.repository_source,
-        "Repository source matches workspace state; rerun setup after changing project.repository",
-    ));
-    checks.push(crate::Check::new(
-        "workspace.manifest",
-        config.digest == workspace.manifest_digest,
-        "Project manifest matches installed state; rerun setup after editing project.yaml",
-    ));
-    checks.push(crate::Check::new(
-        "repository.origin",
-        remote_matches(target, &repository_source(&config)?).is_ok(),
-        "Target Git origin matches project.repository; correct the origin or project.yaml if this fails",
-    ));
-    let expected_roots = project_roots(&config, target);
-    let expected_links = expected_roots
-        .as_ref()
-        .ok()
-        .and_then(|roots| links(&config, roots, target).ok());
-    checks.push(crate::Check::new(
+    let resolved = skills::resolve(&config, &roots, mode).map_err(|mut error| {
+        error.code = 17;
+        error
+    })?;
+    let planned = guidance::plan(&config, &roots, &resolved).map_err(|mut error| {
+        error.code = 17;
+        error
+    })?;
+    let expected = specification_links(&config, &roots, target);
+    let copies: Vec<_> = planned
+        .iter()
+        .map(|(path, bytes)| CopyRecord::new(path.clone(), bytes))
+        .collect();
+    checks.push(Check::new(
         "workspace.layout",
-        expected_roots
-            .as_ref()
-            .is_ok_and(|roots| roots == &workspace.project_roots)
-            && expected_links.as_ref().is_some_and(|links| {
-                links.len() == workspace.links.len()
-                    && links
-                        .iter()
-                        .zip(&workspace.links)
-                        .all(|(a, b)| a.source == b.source && a.target == b.target)
-            }),
-        "Project paths and links match project.yaml; create missing project directories or rerun setup",
+        roots == workspace.project_roots && expected == workspace.links && copies == workspace.copies
+            && resolved.selections == workspace.selections && workspace.generated.is_empty(),
+        "Project paths, standalone skills, copied files, and specification links match workspace state. Run agentctl update after changes.",
     ));
-    let exclude = exclude_path(target)?;
-    for link in &workspace.links {
-        let ok = link_valid(link)
-            && !tracked(target, &link.relative)?
-            && excluded(&exclude, &exclusion(&link.relative)?)?;
-        checks.push(crate::Check::new(
-            format!("link.{}", link.relative.display()),
-            ok,
-            format!("Managed link {} points to {} and is Git-excluded; rerun setup or inspect this path if it fails", link.target.display(), link.source.display()),
-        ));
-    }
-    for root in &workspace.project_roots {
-        for agent in &config.manifest.agents {
-            let native = if agent == "claude-code" {
-                "claude"
-            } else {
-                "codex"
-            };
-            checks.push(crate::Check::new(
-                format!("marketplace.{}.{}", root.display(), native),
-                crate::runtime::marketplaces_current(native, root, &config),
-                format!(
-                    "Configured {native} marketplaces applied for {}",
-                    root.display()
-                ),
+    for selection in &resolved.selections {
+        let recorded = workspace
+            .selections
+            .iter()
+            .find(|prior| selection.path == prior.path);
+        for skill in selection.skills.values() {
+            checks.push(Check::new(
+                format!("skills.{}.{}", selection.path, skill.name),
+                recorded.and_then(|prior| prior.skills.get(&skill.name)) == Some(skill),
+                format!("Skill {} in {} matches {}. Review source changes and run agentctl update if this fails.", skill.name, selection.path, skill.source.display()),
             ));
-            checks.push(crate::Check::new(
-                format!("plugins.{}.{}", root.display(), native),
-                crate::runtime::plugins_current(native, root, target, &config),
-                format!("Configured {native} plugins installed for {}. If a requested version differs, update the plugin or marketplace with the native CLI; otherwise rerun setup after reviewing the managed home.", root.display()),
-            ));
-            if native == "claude" {
-                checks.push(crate::Check::new(
-                    format!("claude.settings.{}", root.display()),
-                    crate::runtime::claude_home_clean(root, target, &config),
-                    format!("Managed Claude settings clean for {}", root.display()),
-                ));
-            }
         }
     }
+    let exclude = exclude_path(target)?;
+    for link in &expected {
+        let ok = link_valid(link)
+            && validate_checkout_path(&link.target, &link.relative, target).is_ok()
+            && excluded(&exclude, &exclusion(&link.relative)?)?;
+        checks.push(Check::new(
+            format!("link.{}", link.relative.display()),
+            ok,
+            format!(
+                "Managed link {} points to {} and is Git-excluded. Run agentctl update if it fails.",
+                link.target.display(),
+                link.source.display()
+            ),
+        ));
+    }
+    for file in &copies {
+        let relative = file.path.strip_prefix(target).expect("checkout copy");
+        let ok = validate_checkout_path(&file.path, relative, target).is_ok()
+            && excluded(&exclude, &exclusion_for_copy(relative)?)?
+            && read_copy(&file.path)
+                .ok()
+                .flatten()
+                .is_some_and(|bytes| file.matches(&bytes));
+        checks.push(Check::new(
+            format!("copy.{}", relative.display()), ok,
+            format!("Managed copy {} matches its source and is Git-excluded. Review the file and run agentctl update if it fails.", file.path.display()),
+        ));
+    }
+    for agent in &config.manifest.agents {
+        let native = if agent == "claude-code" {
+            "claude"
+        } else {
+            "codex"
+        };
+        checks.push(Check::new(
+            format!("marketplace.{native}"),
+            crate::runtime::marketplaces_current(native, target, &config),
+            format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentctl update if this fails.", target.display()),
+        ));
+        checks.push(Check::new(
+            format!("plugins.{native}"),
+            crate::runtime::plugins_current(native, target, target, &config),
+            format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentctl update if this fails.", target.display()),
+        ));
+        if native == "claude" {
+            checks.push(Check::new(
+                "claude.settings",
+                crate::runtime::claude_home_clean(target, &config),
+                format!("Managed Claude settings are clean for {}. Remove unexpected settings if this fails.", target.display()),
+            ));
+        }
+    }
+    checks.push(Check::new(
+        "skills.behavior",
+        true,
+        "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
+    ));
     let code = if checks.iter().all(|c| c.status == "PASS") {
         0
     } else {
