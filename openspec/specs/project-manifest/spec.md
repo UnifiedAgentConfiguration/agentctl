@@ -2,27 +2,33 @@
 
 ## Purpose
 
-Define the `project.yaml` contract. The private repository contains portable relative module paths and source references; the developer's checkout path is stored locally by setup.
+Define the `project.yaml` contract. The private repository contains portable relative project paths and source references; the developer's checkout path is stored locally by setup.
 
 ## Requirements
 
 ### Requirement: Parse the current project shape
 
-AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, and optional `modules`. Unknown fields and invalid values SHALL be rejected with a correction.
+AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, optional root `plugins`, and optional `paths`. Unknown fields and invalid values SHALL be rejected with a correction.
 
 #### Scenario: Root project
 
-- **WHEN** `project.modules` is absent or `[]`
+- **WHEN** `project.paths` is absent or `[]`
 - **THEN** the repository root is the only project root
 
 #### Scenario: Monorepo
 
-- **WHEN** `project.modules` contains `frontend` and `backend`
+- **WHEN** `project.paths` contains `frontend` and `backend`
 - **THEN** those paths are resolved relative to the code repository root and must exist there
+
+#### Scenario: Repository root plugin
+
+- **WHEN** `project.plugins` declares `spring-boot@team-catalog`
+- **THEN** setup installs it in the managed agent home for the repository root
+- **AND** a plugin declared under `project.paths` is installed in that path's own managed home
 
 ### Requirement: Accept explicit Git and marketplace sources
 
-`project.repository` SHALL accept `owner/repo`, a Git URL, or a local `file://` Git URL, with an optional `#branchOrTagOrCommit`. Marketplaces SHALL have no AgentCtl-assigned ID; their native name comes from the registered marketplace manifest. Each entry SHALL have one of `local`, `github`, or `remote` source types. A GitHub marketplace uses `owner/repo`; a remote marketplace uses a Git URL; a local marketplace uses an absolute, home-relative, or private-root-relative path. Git marketplace `ref` and `sparse` are optional; a ref MAY be in `source` or `ref`, but not both. `git@https://...` SHALL be rejected as invalid Git syntax.
+`project.repository` SHALL be an object with `type` and `source`, following the marketplace source notation. `github` accepts `owner/repo`; `remote` accepts a Git URL; `local` accepts an absolute, home-relative, or private-root-relative directory. A Git-backed repository MAY set `ref` or include `#branchOrTagOrCommit` in `source`, but not both. A local repository SHALL NOT set `ref`. Marketplaces SHALL have no AgentCtl-assigned ID; their native name comes from the registered marketplace manifest. Each entry SHALL have one of `local`, `github`, or `remote` source types. A GitHub marketplace uses `owner/repo`; a remote marketplace uses a Git URL; a local marketplace uses an absolute, home-relative, or private-root-relative path. Git marketplace `ref` and `sparse` are optional; a ref MAY be in `source` or `ref`, but not both. `git@https://...` SHALL be rejected as invalid Git syntax.
 
 #### Scenario: Remote marketplace at a branch
 
@@ -31,11 +37,11 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `
 
 ### Requirement: Validate scopes, variables, and plugin references
 
-Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector. During setup, the named marketplace SHALL exist among the native names registered for that agent. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Module and sparse paths SHALL be safe relative paths.
+Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory; the repository root is configured through `project.plugins`.
 
 #### Scenario: Plugin names an absent native marketplace
 
-- **WHEN** a module plugin uses `frontend-react@team-market` but the configured sources register another native name
+- **WHEN** a project path plugin uses `frontend-react@team-market` but the configured sources register another native name
 - **THEN** setup fails and names the plugin, missing native name, and names that were registered
 
 ### Requirement: Keep the two unimplemented fields explicit
@@ -51,16 +57,17 @@ Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitt
 
 The following is a representative manifest. `git@https://...` is intentionally excluded because it is not a Git URL.
 
-#### Scenario: Read a two-module configuration
+#### Scenario: Read a monorepo configuration
 
 - **WHEN** the private `project.yaml` contains the following structure
-- **THEN** AgentCtl treats `frontend` and `backend` as modules of one code repository
+- **THEN** AgentCtl treats `frontend`, `backend`, and `playwright` as project paths of one code repository
 
 ```yaml
 kind: project
 apiVersion: devforge@v0.0.1
 id: config-project
 name: Config Project
+organization: organization-devforge
 agents: [codex, claude-code]
 marketplaces:
   - type: local
@@ -68,23 +75,37 @@ marketplaces:
   - type: github
     source: organization-name/marketplace
   - type: remote
-    source: https://domain.tld/example/repo.git
+    source: git@domain.tld:example/repo
     ref: main
     sparse: .agents/plugins
 project:
-  repository: git@github.com:bechte/devforge-example.git
+  repository:
+    type: remote
+    source: git@github.com:bechte/devforge-example.git
   environmentVariables:
     - key: DISABLE_TELEMETRY
       value: 1
   specification:
     path: openspec
     type: openspec
-  modules:
+    version: 1.15.0
+  plugins:
+    - id: spring-boot@github-marketplace
+      version: "^2.1.0"
+  paths:
     - path: frontend
+      environmentVariables:
+        - key: SOME_PLUGIN_ENV_VARIABLE
+          value: VALUE
       plugins:
         - id: frontend-react@organization-marketplace # native name from the marketplace manifest
           version: "^1.4.0"
-          agents: [codex]
     - path: backend
-      plugins: []
+      plugins:
+        - id: spring-boot@github-marketplace
+          version: "^2.1.0"
+    - path: playwright
+      plugins:
+        - id: playwright@github-marketplace
+          version: "^1.0.0"
 ```

@@ -1,3 +1,4 @@
+use super::format::{self, Tone};
 use super::input::{ask, is_interactive};
 use crate::config::{canonical, git_source};
 use crate::{err, Result};
@@ -12,7 +13,9 @@ pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
     let default_name = source.repository.rsplit('/').next().unwrap_or("project");
     let mut current = canonical(private_root.parent().unwrap_or(private_root))?;
     loop {
-        println!("\nCheckout directory browser — {}", current.display());
+        format::heading("Checkout directory browser");
+        format::labeled("Current", &current.display().to_string(), false);
+        println!();
         let mut directories = fs::read_dir(&current)
             .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?
             .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -21,16 +24,22 @@ pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
         directories.sort();
         for (index, path) in directories.iter().enumerate() {
             println!(
-                "  {:>2}. {}/",
-                index + 1,
+                "  {} {}/",
+                format::paint(&format!("{:>2}.", index + 1), Tone::Info, false),
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
         }
-        println!("  s. Select this directory as checkout parent");
-        println!("  c. Use this directory as an existing checkout");
-        println!("  p. Go to parent directory");
-        println!("  n. Create a new directory here");
-        println!("  q. Cancel setup");
+        println!();
+        for (key, label) in [
+            ("s", "Select this directory as checkout parent"),
+            ("c", "Use this directory as an existing checkout"),
+            ("p", "Go to parent directory"),
+            ("n", "Create a new directory here"),
+            ("q", "Cancel setup"),
+        ] {
+            println!("  {}  {label}", format::paint(key, Tone::Info, false));
+        }
+        println!();
         let answer = ask("Choose a number or action: ")?;
         match answer.as_str() {
             "c" => return Ok(current),
@@ -66,7 +75,7 @@ pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
                         ),
                     )
                 })?;
-                println!("Created {}", new_path.display());
+                format::success(format!("Created {}", new_path.display()));
                 current = new_path;
             }
             "q" => return Err(err(2, "Setup cancelled; no checkout target was selected.")),
@@ -77,7 +86,9 @@ pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
                         continue;
                     }
                 }
-                println!("Invalid selection '{answer}'. Choose a listed number or s, c, p, n, q.");
+                format::warning(format!(
+                    "Invalid selection '{answer}'. Choose a listed number or s, c, p, n, q."
+                ));
             }
         }
     }

@@ -54,7 +54,7 @@ impl Fixture {
             private,
             bin,
         };
-        f.write_manifest(&format!("kind: project\napiVersion: devforge@v0.0.1\nid: example\nname: Example Project\nagents: [codex, claude-code]\nmarketplaces: []\nproject:\n  repository: acme/demo#main\n  environmentVariables:\n    - key: PROJECT_FLAG\n      value: 1\n  specification:\n    path: openspec\n    type: openspec\n    version: 1.15.0\n  modules:{}\n", if modules { "\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n      plugins: []\n    - path: backend\n      plugins: []" } else { " []" }));
+        f.write_manifest(&format!("kind: project\napiVersion: devforge@v0.0.1\nid: example\nname: Example Project\nagents: [codex, claude-code]\nmarketplaces: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  environmentVariables:\n    - key: PROJECT_FLAG\n      value: 1\n  specification:\n    path: openspec\n    type: openspec\n    version: 1.15.0\n  paths:{}\n", if modules { "\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n      plugins: []\n    - path: backend\n      plugins: []" } else { " []" }));
         f
     }
     fn write_manifest(&self, text: &str) {
@@ -106,7 +106,11 @@ fn init_creates_commented_template_without_overwriting() {
     let content = fs::read_to_string(private.join("project.yaml")).unwrap();
     assert!(content.contains("kind: project"));
     assert!(content.contains("apiVersion: devforge@v0.0.1"));
-    assert!(content.contains("repository: \"\""));
+    assert!(content.contains("repository:\n    type: github"));
+    assert!(content.contains("source: \"\""));
+    assert!(
+        content.contains("plugins: []                  # Optional plugins for the repository root")
+    );
     assert!(content.contains("# - type: github"));
     assert!(content.contains("id: frontend-react@native-marketplace-name"));
     assert_eq!(
@@ -134,13 +138,261 @@ fn invalid_remote_source_explains_correct_git_syntax() {
     let f = Fixture::new(false);
     let text = fs::read_to_string(f.private.join("project.yaml"))
         .unwrap()
-        .replace("acme/demo#main", "git@https://example.com/owner/repo");
+        .replace(
+            "source: acme/demo",
+            "source: git@https://example.com/owner/repo",
+        );
     f.write_manifest(&text);
     let result = f.run(&f.private, &["setup", "--target", f.repo.to_str().unwrap()]);
     assert_eq!(result.status.code(), Some(11));
     let message = String::from_utf8(result.stderr).unwrap();
     assert!(message.contains("git@https:// is not Git syntax"));
     assert!(message.contains("https://host/path/repo.git"));
+    assert!(message.contains("Project configuration error"));
+    assert!(message.contains("Location"));
+    assert!(message.contains("project.repository.source"));
+    assert!(message.contains("Expected"));
+    assert!(message.contains("Found"));
+}
+
+#[test]
+fn repository_type_must_match_source_notation() {
+    let f = Fixture::new(false);
+    let text = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace("type: github", "type: remote");
+    let line = text
+        .lines()
+        .position(|line| line.contains("source: acme/demo"))
+        .unwrap()
+        + 1;
+    f.write_manifest(&text);
+    let output = f.run(
+        &f.private,
+        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["context"]["field"], "project.repository.source");
+    assert_eq!(error["context"]["line"], line);
+    assert_eq!(error["context"]["expected"], "a Git URL");
+}
+
+#[test]
+fn repository_ref_cannot_be_declared_twice() {
+    let f = Fixture::new(false);
+    let text = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace("source: acme/demo", "source: acme/demo#main");
+    let line = text
+        .lines()
+        .position(|line| line.contains("ref: main"))
+        .unwrap()
+        + 1;
+    f.write_manifest(&text);
+    let output = f.run(
+        &f.private,
+        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["context"]["field"], "project.repository.ref");
+    assert_eq!(error["context"]["line"], line);
+}
+
+#[test]
+fn yaml_error_reports_file_and_line_in_json() {
+    let f = Fixture::new(false);
+    let text = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace("repository:\n    type: github", "repository: [broken");
+    let line = text
+        .lines()
+        .position(|line| line.contains("repository: [broken"))
+        .unwrap()
+        + 1;
+    f.write_manifest(&text);
+    let output = f.run(
+        &f.private,
+        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["title"], "Project configuration error");
+    assert_eq!(error["context"]["line"], line);
+    assert_eq!(error["context"]["field"], "project.repository");
+    assert_eq!(error["context"]["expected"], "struct Repository");
+    assert_eq!(
+        error["context"]["file"],
+        fs::canonicalize(f.private.join("project.yaml"))
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+}
+
+#[test]
+fn module_error_reports_exact_nested_line() {
+    let f = Fixture::new(true);
+    let text = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace(
+            "    - path: backend\n      plugins: []",
+            "    - path: backend\n      plugins:\n        - id: invalid-selector",
+        );
+    let line = text
+        .lines()
+        .position(|line| line.contains("id: invalid-selector"))
+        .unwrap()
+        + 1;
+    f.write_manifest(&text);
+    let output = f.run(
+        &f.private,
+        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["context"]["line"], line);
+    assert_eq!(error["context"]["field"], "project.paths[1].plugins[0].id");
+    assert_eq!(error["context"]["found"], "invalid-selector");
+}
+
+#[test]
+fn root_plugin_error_reports_exact_nested_line() {
+    let f = Fixture::new(false);
+    let text = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace(
+            "  paths: []",
+            "  plugins:\n    - id: invalid-selector\n  paths: []",
+        );
+    let line = text
+        .lines()
+        .position(|line| line.contains("id: invalid-selector"))
+        .unwrap()
+        + 1;
+    f.write_manifest(&text);
+    let output = f.run(
+        &f.private,
+        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["context"]["line"], line);
+    assert_eq!(error["context"]["field"], "project.plugins[0].id");
+    assert_eq!(
+        error["context"]["expected"],
+        "plugin@native-marketplace-name"
+    );
+}
+
+#[test]
+fn manifest_accepts_root_and_path_plugins_without_marketplace_ids() {
+    let f = Fixture::new(true);
+    f.write_manifest(
+        r#"kind: project
+apiVersion: devforge@v0.0.1
+id: config-project
+name: Config Project
+organization: organization-devforge
+agents: [codex, claude-code]
+marketplaces:
+  - type: local
+    source: ~/.organization/marketplace
+  - type: github
+    source: organization-name/marketplace
+  - type: remote
+    source: git@domain.tld:example/repo
+    ref: main
+    sparse: .agents/plugins
+project:
+  repository:
+    type: remote
+    source: git@github.com:bechte/devforge-example.git
+  environmentVariables:
+    - key: DISABLE_TELEMETRY
+      value: 1
+  specification:
+    path: openspec
+    type: openspec
+    version: 1.15.0
+  plugins:
+    - id: spring-boot@github-marketplace
+      version: "^2.1.0"
+  paths:
+    - path: frontend
+      environmentVariables:
+        - key: SOME_PLUGIN_ENV_VARIABLE
+          value: VALUE
+      plugins:
+        - id: frontend-react@organization-marketplace
+          version: "^1.4.0"
+    - path: backend
+      plugins:
+        - id: spring-boot@github-marketplace
+          version: "^2.1.0"
+    - path: playwright
+      plugins:
+        - id: playwright@github-marketplace
+          version: "^1.0.0"
+"#,
+    );
+    let config = devforge_agentctl::config::load(&f.private).unwrap();
+    assert_eq!(config.manifest.marketplaces.len(), 3);
+    assert_eq!(config.manifest.project.plugins.len(), 1);
+    assert_eq!(config.manifest.project.paths.len(), 3);
+}
+
+#[test]
+fn invalid_agent_reports_its_list_item_line() {
+    let f = Fixture::new(false);
+    let text = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace(
+            "agents: [codex, claude-code]",
+            "agents:\n  - codex\n  - unknown-agent",
+        );
+    let line = text
+        .lines()
+        .position(|line| line.contains("- unknown-agent"))
+        .unwrap()
+        + 1;
+    f.write_manifest(&text);
+    let output = f.run(
+        &f.private,
+        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(11));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["context"]["line"], line);
+    assert_eq!(error["context"]["field"], "agents[1]");
+}
+
+#[test]
+fn colors_are_optional_and_no_color_takes_precedence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |no_color: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agentctl"));
+        command
+            .args(["setup", tmp.path().to_str().unwrap(), "--target", "unused"])
+            .env("CLICOLOR_FORCE", "1");
+        if no_color {
+            command.env("NO_COLOR", "1");
+        } else {
+            command.env_remove("NO_COLOR");
+        }
+        command.output().unwrap()
+    };
+    let colored = run(false);
+    assert_eq!(colored.status.code(), Some(11));
+    assert!(colored.stderr.starts_with(b"  \x1b[36m"));
+    assert!(colored
+        .stderr
+        .windows(b"\x1b[1;31mProject configuration error".len())
+        .any(|window| window == b"\x1b[1;31mProject configuration error"));
+    let plain = run(true);
+    assert_eq!(plain.status.code(), Some(11));
+    assert!(!plain.stderr.contains(&0x1b));
 }
 
 #[test]
@@ -262,22 +514,24 @@ fn existing_project_file_is_preserved() {
 
 #[cfg(unix)]
 #[test]
-fn marketplace_and_module_plugin_use_native_name_and_check_version() {
+fn marketplace_and_root_and_path_plugins_use_native_name_and_check_version() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
     fs::create_dir(f.private.join("market")).unwrap();
     let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
     let updated = original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agents: [codex]")
+        .replace("  paths:", "  plugins:\n    - id: root-tool@native-market\n      version: ^1.4.0\n      agents: [codex]\n  paths:")
         .replace("    - path: frontend\n      environmentVariables:", "    - path: frontend\n      plugins:\n        - id: frontend-react@native-market\n          version: ^1.4.0\n          agents: [codex]\n      environmentVariables:")
         .replace("      plugins: []\n    - path: backend", "    - path: backend");
     f.write_manifest(&updated);
     let log = f.home.join("native.log");
     let script = f.bin.join("codex");
-    fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace add'*) echo '{{\"name\":\"native-market\"}}' ;;\n  *'marketplace list'*) echo '{{\"marketplaces\":[{{\"name\":\"native-market\"}}]}}' ;;\n  *'plugin add'*) echo '{{\"version\":\"1.4.2\"}}' ;;\n  *'plugin list'*) echo '{{\"installed\":[{{\"pluginId\":\"frontend-react@native-market\",\"version\":\"1.4.2\"}}]}}' ;;\nesac\n", log.display())).unwrap();
+    fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace add'*) echo '{{\"name\":\"native-market\"}}' ;;\n  *'marketplace list'*) echo '{{\"marketplaces\":[{{\"name\":\"native-market\"}}]}}' ;;\n  *'plugin add'*) echo '{{\"version\":\"1.4.2\"}}' ;;\n  *'plugin list'*) echo '{{\"installed\":[{{\"pluginId\":\"root-tool@native-market\",\"version\":\"1.4.2\"}},{{\"pluginId\":\"frontend-react@native-market\",\"version\":\"1.4.2\"}}]}}' ;;\nesac\n", log.display())).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     f.setup();
     let recorded = fs::read_to_string(&log).unwrap();
     assert!(recorded.contains("plugin marketplace add"));
+    assert!(recorded.contains("plugin add root-tool@native-market --json"));
     assert!(recorded.contains("plugin add frontend-react@native-market --json"));
     f.setup();
     assert!(
@@ -286,6 +540,13 @@ fn marketplace_and_module_plugin_use_native_name_and_check_version() {
             .matches("plugin add frontend-react@native-market --json")
             .count()
             == 1
+    );
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .matches("plugin add root-tool@native-market --json")
+            .count(),
+        1
     );
 }
 
@@ -421,7 +682,7 @@ fn setup_can_clone_a_local_git_url_into_new_target() {
         .status()
         .unwrap()
         .success());
-    let bare = f._tmp.path().join("source.git");
+    let bare = f._tmp.path().join("source repo.git");
     assert!(Command::new("git")
         .args(["clone", "--bare", "-q"])
         .arg(&f.repo)
@@ -429,10 +690,12 @@ fn setup_can_clone_a_local_git_url_into_new_target() {
         .status()
         .unwrap()
         .success());
-    let url = format!("file://{}", bare.display());
     let updated = fs::read_to_string(f.private.join("project.yaml"))
         .unwrap()
-        .replace("acme/demo#main", &url);
+        .replace(
+            "type: github\n    source: acme/demo\n    ref: main",
+            &format!("type: local\n    source: {:?}", bare.display().to_string()),
+        );
     f.write_manifest(&updated);
     let target = f._tmp.path().join("cloned-code");
     let result = f.run(&f.private, &["setup", "--target", target.to_str().unwrap()]);

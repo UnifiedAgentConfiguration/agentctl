@@ -22,17 +22,17 @@ AgentCtl SHALL create a `project.yaml` in the selected private directory and SHA
 
 ### Requirement: Fill known fields and prepare unknown fields
 
-In an interactive terminal, `init` SHALL ask for project ID, name, optional Git repository, agents, specification system, and optional repository-relative module paths. Enter SHALL accept a shown default. Optional marketplaces, environment variables, and plugins SHALL be documented as commented examples for later editing. A repository omitted at `init` time SHALL remain empty and SHALL be required by `setup`.
+In an interactive terminal, `init` SHALL ask for project ID, name, repository type (`github`, `remote`, or `local`), optional repository source, agents, specification system, and optional repository-relative project paths. Enter SHALL accept a shown default. Optional marketplaces, environment variables, and plugins SHALL be documented as commented examples for later editing. A repository omitted at `init` time SHALL have an empty `project.repository.source` and SHALL be required by `setup`.
 
 #### Scenario: Interactive monorepo initialization
 
-- **WHEN** the user supplies `frontend, backend` as module paths and selects OpenSpec
-- **THEN** the manifest contains those relative module entries and selects `specification.type: openspec` with `path: openspec`
+- **WHEN** the user supplies `frontend, backend` as project paths and selects OpenSpec
+- **THEN** the manifest contains those relative `project.paths` entries and selects `specification.type: openspec` with `path: openspec`
 
 #### Scenario: Noninteractive initialization
 
 - **WHEN** standard input or output is not a terminal, or `--json` is selected
-- **THEN** AgentCtl uses directory-derived ID/name defaults, both agents, OpenSpec, an empty repository, and an empty module list without prompting
+- **THEN** AgentCtl uses directory-derived ID/name defaults, both agents, OpenSpec, an empty repository source, and an empty project paths list without prompting
 
 ### Requirement: Minimal private instructions and specification source
 

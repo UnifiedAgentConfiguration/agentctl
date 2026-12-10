@@ -2,7 +2,7 @@ use super::mapping::{
     exclude_path, excluded, exclusion, link_valid, links, project_roots, remote_matches, tracked,
 };
 use super::state::Workspace;
-use crate::config::load;
+use crate::config::{load, repository_source};
 use crate::Result;
 
 pub fn doctor(workspace: &Workspace) -> Result<(Vec<crate::Check>, i32)> {
@@ -20,7 +20,7 @@ pub fn doctor(workspace: &Workspace) -> Result<(Vec<crate::Check>, i32)> {
     };
     checks.push(crate::Check::new(
         "workspace.source",
-        config.manifest.project.repository == workspace.repository_source,
+        repository_source(&config)? == workspace.repository_source,
         "Repository source matches workspace state; rerun setup after changing project.repository",
     ));
     checks.push(crate::Check::new(
@@ -30,7 +30,7 @@ pub fn doctor(workspace: &Workspace) -> Result<(Vec<crate::Check>, i32)> {
     ));
     checks.push(crate::Check::new(
         "repository.origin",
-        remote_matches(target, &config.manifest.project.repository).is_ok(),
+        remote_matches(target, &repository_source(&config)?).is_ok(),
         "Target Git origin matches project.repository; correct the origin or project.yaml if this fails",
     ));
     let expected_roots = project_roots(&config, target);
@@ -50,7 +50,7 @@ pub fn doctor(workspace: &Workspace) -> Result<(Vec<crate::Check>, i32)> {
                         .zip(&workspace.links)
                         .all(|(a, b)| a.source == b.source && a.target == b.target)
             }),
-        "Module roots and links match project.yaml; create missing module directories or rerun setup",
+        "Project paths and links match project.yaml; create missing project directories or rerun setup",
     ));
     let exclude = exclude_path(target)?;
     for link in &workspace.links {
@@ -81,7 +81,7 @@ pub fn doctor(workspace: &Workspace) -> Result<(Vec<crate::Check>, i32)> {
             checks.push(crate::Check::new(
                 format!("plugins.{}.{}", root.display(), native),
                 crate::runtime::plugins_current(native, root, target, &config),
-                format!("Configured {native} module plugins installed for {}. If a requested version differs, update the plugin or marketplace with the native CLI; otherwise rerun setup after reviewing the managed home.", root.display()),
+                format!("Configured {native} plugins installed for {}. If a requested version differs, update the plugin or marketplace with the native CLI; otherwise rerun setup after reviewing the managed home.", root.display()),
             ));
             if native == "claude" {
                 checks.push(crate::Check::new(

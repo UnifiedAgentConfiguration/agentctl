@@ -8,7 +8,10 @@ agents:
   - claude-code
 marketplaces: []
 project:
-  repository: devforge-example/demo-app#main
+  repository:
+    type: github
+    source: devforge-example/demo-app
+    ref: main
   environmentVariables:
     - key: DISABLE_TELEMETRY
       value: 1
@@ -16,7 +19,8 @@ project:
     path: openspec
     type: openspec
     version: 1.15.0
-  modules:
+  plugins: []
+  paths:
     - path: frontend
       environmentVariables:
         - key: DEMO_MODULE

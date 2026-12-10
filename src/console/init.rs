@@ -1,3 +1,4 @@
+use super::format::{self, Tone};
 use super::input::{ask, ask_default, is_interactive};
 use crate::config::{git_source, safe_relative};
 use crate::Result;
@@ -5,11 +6,12 @@ use crate::Result;
 pub struct InitAnswers {
     pub id: String,
     pub name: String,
+    pub repository_type: String,
     pub repository: String,
     pub agents: Vec<String>,
     pub specification_type: String,
     pub specification_path: String,
-    pub modules: Vec<String>,
+    pub paths: Vec<String>,
 }
 
 pub fn collect_init_answers(
@@ -20,16 +22,25 @@ pub fn collect_init_answers(
     let mut answers = InitAnswers {
         id: default_id.to_string(),
         name: default_name.to_string(),
+        repository_type: "github".into(),
         repository: String::new(),
         agents: vec!["codex".into(), "claude-code".into()],
         specification_type: "openspec".into(),
         specification_path: "openspec".into(),
-        modules: Vec::new(),
+        paths: Vec::new(),
     };
     if !interactive || !is_interactive() {
         return Ok(answers);
     }
-    println!("Create private project configuration. Press Enter to accept a default; the repository may be filled in later.");
+    format::heading("New private project");
+    println!(
+        "  {}\n",
+        format::paint(
+            "Press Enter to accept a default. You can fill in the repository later.",
+            Tone::Muted,
+            false
+        )
+    );
     loop {
         let id = ask_default("Project ID", &answers.id)?;
         if !id.is_empty()
@@ -40,7 +51,7 @@ pub fn collect_init_answers(
             answers.id = id;
             break;
         }
-        println!("Use lowercase letters, digits, and hyphens for the project ID.");
+        format::warning("Use lowercase letters, digits, and hyphens for the project ID.");
     }
     loop {
         let name = ask_default("Project name", &answers.name)?;
@@ -48,15 +59,33 @@ pub fn collect_init_answers(
             answers.name = name;
             break;
         }
-        println!("Project name cannot be empty.");
+        format::warning("Project name cannot be empty.");
     }
     loop {
-        let repo = ask("Git repository URL (optional for now): ")?;
-        if repo.is_empty() || git_source(&repo).is_ok() {
+        let kind = ask_default("Repository type (github, remote, local)", "github")?;
+        if matches!(kind.as_str(), "github" | "remote" | "local") {
+            answers.repository_type = kind;
+            break;
+        }
+        format::warning("Choose github, remote, or local.");
+    }
+    loop {
+        let repo = ask("Repository source (optional for now): ")?;
+        let valid = if repo.is_empty() {
+            true
+        } else if answers.repository_type == "local" {
+            repo.trim() == repo && !repo.chars().any(char::is_control)
+        } else if let Ok(parsed) = git_source(&repo) {
+            let shorthand = !parsed.source.contains("://") && !parsed.source.starts_with("git@");
+            shorthand == (answers.repository_type == "github")
+        } else {
+            false
+        };
+        if valid {
             answers.repository = repo;
             break;
         }
-        println!("Invalid Git source. Use owner/repo, https://host/path/repo.git, or git@host:path/repo.git.");
+        format::warning("Source does not match the repository type. Use owner/repo for github, a Git URL for remote, or a directory path for local.");
     }
     loop {
         let agents = ask_default("Agents (both, codex, claude)", "both")?;
@@ -65,7 +94,7 @@ pub fn collect_init_answers(
             "codex" => vec!["codex".into()],
             "claude" | "claude-code" => vec!["claude-code".into()],
             _ => {
-                println!("Choose both, codex, or claude.");
+                format::warning("Choose both, codex, or claude.");
                 continue;
             }
         };
@@ -84,21 +113,21 @@ pub fn collect_init_answers(
                 answers.specification_path = ".specify".into();
                 break;
             }
-            _ => println!("Choose openspec or speckit."),
+            _ => format::warning("Choose openspec or speckit."),
         }
     }
     loop {
-        let modules = ask("Module directories relative to the code repository root (comma-separated; empty for a root project): ")?;
-        if modules.is_empty() {
+        let input = ask("Project paths relative to the code repository root (comma-separated; empty for a root project): ")?;
+        if input.is_empty() {
             break;
         }
-        let paths: Vec<String> = modules.split(',').map(|s| s.trim().to_string()).collect();
+        let paths: Vec<String> = input.split(',').map(|s| s.trim().to_string()).collect();
         if paths
             .iter()
-            .any(|path| path.is_empty() || safe_relative(path, "module path").is_err())
+            .any(|path| path.is_empty() || safe_relative(path, "project path").is_err())
         {
-            println!(
-                "Use nonempty relative paths inside the code repository, separated by commas."
+            format::warning(
+                "Use nonempty relative paths inside the code repository, separated by commas.",
             );
             continue;
         }
@@ -108,10 +137,10 @@ pub fn collect_init_answers(
             .len()
             != paths.len()
         {
-            println!("Module paths must be unique.");
+            format::warning("Project paths must be unique.");
             continue;
         }
-        answers.modules = paths;
+        answers.paths = paths;
         break;
     }
     Ok(answers)

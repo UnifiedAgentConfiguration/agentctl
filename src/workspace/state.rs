@@ -1,4 +1,4 @@
-use crate::config::{canonical, inside, load};
+use crate::config::{canonical, inside, load, repository_source};
 use crate::{err, home, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,7 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         config_root: config.root.clone(),
         project_id: config.manifest.id.clone(),
         manifest_digest: config.digest.clone(),
-        repository_source: config.manifest.project.repository.clone(),
+        repository_source: repository_source(&config)?,
         target_root: None,
         project_roots: Vec::new(),
         links: Vec::new(),

@@ -1,6 +1,6 @@
 use super::home::{claude_home_clean, ensure_home};
 use super::marketplaces::sync_marketplaces;
-use super::plugins::{module_for, sync_plugins};
+use super::plugins::{path_for, sync_plugins};
 use crate::config::{canonical, Config, SpecSystem};
 use crate::workspace::{self, Workspace};
 use crate::{err, Result};
@@ -89,18 +89,15 @@ pub fn launch(
     }
     let executable = crate::find_executable(native).ok_or_else(|| err(15, format!("Native {native} executable not found on PATH. Install it before running 'agentctl start {native}'.")))?;
     if verbose {
-        eprintln!("AgentCtl: project root: {}", root.display());
-        eprintln!("AgentCtl: invocation directory: {}", invocation.display());
-        eprintln!(
-            "AgentCtl: managed {native} home: {}",
-            managed_home.display()
-        );
-        eprintln!(
-            "AgentCtl: passing {} argument(s) to native {native}",
+        crate::console::format::info(format!("Project root: {}", root.display()));
+        crate::console::format::info(format!("Invocation directory: {}", invocation.display()));
+        crate::console::format::info(format!("Managed {native} home: {}", managed_home.display()));
+        crate::console::format::info(format!(
+            "Passing {} argument(s) to native {native}",
             args.len()
-        );
+        ));
         if config.is_none() {
-            eprintln!("AgentCtl: no registered workspace; starting without project-specific marketplaces, plugins, or environment variables");
+            crate::console::format::info("No registered workspace; starting without project-specific marketplaces, plugins, or environment variables");
         }
     }
     let mut command = Command::new(executable);
@@ -113,11 +110,14 @@ pub fn launch(
         for var in &config.manifest.project.environment_variables {
             command.env(&var.key, var.string_value()?);
         }
-        if let Some(module) = module_for(config, &root, &invocation) {
+        if let Some(project_path) = path_for(config, &root, &invocation) {
             if verbose {
-                eprintln!("AgentCtl: selected module '{}'", module.path);
+                crate::console::format::info(format!(
+                    "Selected project path '{}'",
+                    project_path.path
+                ));
             }
-            for var in &module.environment_variables {
+            for var in &project_path.environment_variables {
                 command.env(&var.key, var.string_value()?);
             }
         }

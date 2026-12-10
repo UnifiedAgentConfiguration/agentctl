@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Apply declared marketplaces and module plugins through each native agent CLI in each applicable managed home.
+Apply declared marketplaces, repository root plugins, and project path plugins through each native agent CLI in each applicable managed home.
 
 ## Requirements
 
@@ -13,20 +13,20 @@ Setup SHALL register each applicable marketplace with the native agent CLI and r
 #### Scenario: Marketplace name comes from its own manifest
 
 - **WHEN** a configured source registers as `team-catalog`
-- **THEN** a module plugin selects it with `id: formatter@team-catalog`
+- **THEN** a project path plugin selects it with `id: formatter@team-catalog`
 
-### Requirement: Install module plugins with explicit version checks
+### Requirement: Install root and project path plugins with explicit version checks
 
-Setup SHALL invoke `codex plugin add` or `claude plugin install` for plugins applicable to a module and agent. It SHALL NOT automatically approve native confirmation prompts. Neither native install command selects a plugin version. An optional exact or caret Semver constraint SHALL be checked against the installed native version after installation and during diagnostics. A mismatch SHALL fail with guidance to update the plugin or marketplace, pin a compatible marketplace ref, or change the constraint. The native CLI may already have installed the incompatible version.
+Setup SHALL invoke `codex plugin add` or `claude plugin install` for plugins applicable to the repository root or a configured project path and agent. `project.plugins` SHALL apply to the root managed home; `project.paths[].plugins` SHALL apply to that path's managed home. AgentCtl SHALL NOT automatically approve native confirmation prompts. Neither native install command selects a plugin version. An optional exact or caret Semver constraint SHALL be checked against the installed native version after installation and during diagnostics. A mismatch SHALL fail with guidance to update the plugin or marketplace, pin a compatible marketplace ref, or change the constraint. The native CLI may already have installed the incompatible version.
 
 #### Scenario: Catalog supplies an incompatible version
 
-- **WHEN** a module requests `^1.4.0` and the native CLI installs `2.0.0`
+- **WHEN** a project path requests `^1.4.0` and the native CLI installs `2.0.0`
 - **THEN** setup fails and reports the requested and installed versions
 
 #### Scenario: Plugin has no version constraint
 
-- **WHEN** a module declares `id: formatter@team-catalog` without `version`
+- **WHEN** a project path declares `id: formatter@team-catalog` without `version`
 - **THEN** setup installs the plugin without requiring the native CLI to report a version
 
 ### Requirement: Keep registration retryable

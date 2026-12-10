@@ -10,7 +10,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         format!("Creating a private project template in {}", root.display()),
     );
     let mut changes = project::template::init(&root, !args.json)?;
-    changes.push("Next: review project.yaml, set project.repository if empty, then run 'agentctl setup [PRIVATE_DIR]'.".into());
+    changes.push("Next: review project.yaml, set project.repository.source if empty, then run 'agentctl setup [PRIVATE_DIR]'.".into());
     emit(
         args,
         "init",

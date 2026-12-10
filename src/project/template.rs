@@ -35,6 +35,7 @@ pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
     let answers = crate::console::collect_init_answers(&id, name, interactive)?;
     let id = answers.id;
     let name = answers.name;
+    let repository_type = answers.repository_type;
     let repository = answers.repository;
     let agents_yaml = answers
         .agents
@@ -43,13 +44,13 @@ pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
         .collect::<String>()
         .trim_end()
         .to_string();
-    let modules_yaml = if answers.modules.is_empty() {
+    let paths_yaml = if answers.paths.is_empty() {
         "[]".to_string()
     } else {
         format!(
             "\n{}",
             answers
-                .modules
+                .paths
                 .iter()
                 .map(|path| format!("    - path: {path:?}\n      plugins: []"))
                 .collect::<Vec<_>>()
@@ -82,7 +83,10 @@ marketplaces: []
 #   sparse: .agents/plugins    # Optional Git sparse path
 
 project:
-  repository: {repository:?}   # Required: owner/repo, https://host/path/repo.git, or git@host:path/repo.git
+  repository:
+    type: {repository_type}      # github | remote | local
+    source: {repository:?}       # Required: owner/repo for github, Git URL for remote, local path for local
+    # ref: main                  # Optional for Git-backed sources; can also be included as #ref in source
   environmentVariables: []     # Optional key/value pairs applied to both agents
   # - key: DISABLE_TELEMETRY
   #   value: 1
@@ -90,8 +94,12 @@ project:
     path: {specification_path}  # Directory in this private project
     type: {specification_type}  # openspec | speckit
     # version: 1.15.0          # Informational until tool-version provisioning is defined
-  # Empty modules means a single project at the repository root.
-  modules: {modules_yaml}
+  plugins: []                  # Optional plugins for the repository root
+  # - id: spring-boot@native-marketplace-name
+  #   version: ^2.1.0          # Optional local check after native installation
+  #   agents: [codex]          # Optional; omit for both agents
+  # Empty paths means a single project at the repository root.
+  paths: {paths_yaml}
   # - path: frontend           # Directory relative to the code repository root
   #   environmentVariables: []
   #   plugins: []

@@ -13,6 +13,6 @@
 
 ## Try the CLI
 
-Build with `cargo build --release --locked` and inspect `target/release/agentctl --help`. Run `agentctl init PRIVATE_DIR`, fill `project.repository` in the generated `project.yaml` if needed, then run `agentctl setup PRIVATE_DIR --target CODE_DIR`. From inside the checkout, run `agentctl start codex resume` or `agentctl start claude`.
+Build with `cargo build --release --locked` and inspect `target/release/agentctl --help`. Run `agentctl init PRIVATE_DIR`, fill `project.repository.source` in the generated `project.yaml` if needed, then run `agentctl setup PRIVATE_DIR --target CODE_DIR`. From inside the checkout, run `agentctl start codex resume` or `agentctl start claude`.
 
-The local example uses an isolated temporary home and no network marketplaces: `cargo build --locked && ./examples/demo/run-demo.sh`. It creates a private configuration and a two-module Git checkout, then prints their paths for inspection.
+The local example uses an isolated temporary home and no network marketplaces: `cargo build --locked && ./examples/demo/run-demo.sh`. It creates a private configuration and a Git checkout with two project paths, then prints their paths for inspection.

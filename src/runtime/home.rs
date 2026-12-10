@@ -1,5 +1,5 @@
 use super::marketplaces::{applies, marketplace_marker, marketplaces, read_marketplace_marker};
-use super::plugins::{module_for, plugin_marker, AppliedPlugin};
+use super::plugins::{plugin_marker, plugins_for, AppliedPlugin};
 use crate::config::{canonical, Config};
 use crate::{err, home, Result};
 use md5::{Digest, Md5};
@@ -68,15 +68,10 @@ pub fn claude_home_clean(directory: &Path, project_root: &Path, config: &Config)
         if !settings.exists() {
             return true;
         }
-        let expected_plugins = module_for(config, project_root, directory)
-            .map(|module| {
-                module
-                    .plugins
-                    .iter()
-                    .filter(|plugin| applies(&plugin.agents, "claude"))
-                    .count()
-            })
-            .unwrap_or(0);
+        let expected_plugins = plugins_for(config, project_root, directory)
+            .iter()
+            .filter(|plugin| applies(&plugin.agents, "claude"))
+            .count();
         let Some(value) = fs::read(&settings)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())

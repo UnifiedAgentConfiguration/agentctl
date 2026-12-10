@@ -42,11 +42,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     detail(
         args,
         format!(
-            "Project '{}' ({}) declares repository {} and {} module(s)",
+            "Project '{}' ({}) declares repository {} and {} project path(s)",
             config.manifest.name,
             config.manifest.id,
-            config.manifest.project.repository,
-            config.manifest.project.modules.len()
+            config.manifest.project.repository.source,
+            config.manifest.project.paths.len()
         ),
     );
     if let Some(org) = &config.manifest.organization {
@@ -60,7 +60,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     }
     let target = match target {
         Some(path) => path,
-        None => console::browse_target(&config.root, &config.manifest.project.repository)?,
+        None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
     };
     let (target, mut changes) = if dry_run {
         if !target.exists() {
@@ -68,7 +68,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         }
         (config::canonical(&target)?, Vec::new())
     } else {
-        project::checkout::ensure_checkout(&target, &config.manifest.project.repository)?
+        project::checkout::ensure_checkout(&target, &config::repository_source(&config)?)?
     };
     detail(args, format!("Using code checkout {}", target.display()));
     let old = if dry_run {
@@ -91,7 +91,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     } else {
         detail(
             args,
-            "Preparing isolated agent homes, marketplaces, and module plugins",
+            "Preparing isolated agent homes, marketplaces, and configured plugins",
         );
         changes.extend(runtime::prepare_workspace(&new, &config)?);
         let (checks, code) = workspace::doctor(&new)?;

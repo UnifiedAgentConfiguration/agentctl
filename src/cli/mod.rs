@@ -1,7 +1,7 @@
 use devforge_agentctl::{
-    config, console, err, find_executable, project, runtime, workspace, AppError, Result,
+    config, console, err, find_executable, project, runtime, workspace, Result,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::PathBuf;
 
 struct Args {
@@ -11,8 +11,50 @@ struct Args {
     command: Vec<String>,
 }
 
-fn usage() -> &'static str {
-    "DevForge AgentCtl\n\nUsage: agentctl [--workspace PRIVATE_DIR] [--json] [--quiet] <command>\n\nCommands:\n  init [PRIVATE_DIR]                 Create a commented private project template\n  setup [PRIVATE_DIR] [--target DIR] Clone or bind the code repository and install the project\n  start <codex|claude> [ARGS...]     Find the project root and launch the native CLI\n  doctor                            Check the bound workspace and managed configuration\n  status                            Show workspace state\n  workspace list|info               Inspect registrations\n  agent list|info NAME              Inspect native CLIs\n\nIf setup has no --target, it opens a terminal directory browser. Use --target in scripts.\n"
+fn print_help() {
+    use devforge_agentctl::console::format::{self, Tone};
+    format::heading("DevForge AgentCtl");
+    println!("  Configure private projects and launch isolated coding agents.");
+    format::heading("Usage");
+    println!(
+        "  {}",
+        format::paint("agentctl [OPTIONS] <COMMAND>", Tone::Info, false)
+    );
+    format::heading("Commands");
+    for (command, description) in [
+        ("init [PRIVATE_DIR]", "Create a private project template"),
+        (
+            "setup [PRIVATE_DIR] [--target DIR]",
+            "Clone or bind and configure a code checkout",
+        ),
+        (
+            "start <codex|claude> [ARGS...]",
+            "Launch the native agent at the project root",
+        ),
+        ("doctor", "Check workspace configuration and managed files"),
+        ("status", "Show the current workspace"),
+        ("workspace list|info", "Inspect registered workspaces"),
+        ("agent list|info NAME", "Inspect native agent executables"),
+    ] {
+        println!(
+            "  {} {description}",
+            format::paint(&format!("{command:<36}"), Tone::Info, false)
+        );
+    }
+    format::heading("Options");
+    for (option, description) in [
+        ("--workspace PRIVATE_DIR", "Select a private project"),
+        ("--json", "Print machine-readable JSON"),
+        ("--quiet", "Suppress AgentCtl progress and results"),
+        ("--help", "Show this help"),
+        ("--version", "Show AgentCtl version"),
+    ] {
+        println!(
+            "  {} {description}",
+            format::paint(&format!("{option:<36}"), Tone::Info, false)
+        );
+    }
+    println!("\n  Without --target, setup opens a terminal directory browser. Use --target in scripts.\n");
 }
 
 fn parse() -> Result<Args> {
@@ -38,7 +80,7 @@ fn parse() -> Result<Args> {
                 raw.next();
             }
             "--help" | "-h" => {
-                println!("{}", usage());
+                print_help();
                 std::process::exit(0);
             }
             "--version" => {
@@ -50,7 +92,10 @@ fn parse() -> Result<Args> {
     }
     let mut command: Vec<String> = raw.collect();
     if command.is_empty() {
-        return Err(err(2, usage()));
+        return Err(err(
+            2,
+            "No command provided. Run 'agentctl --help' to see available commands.",
+        ));
     }
     if command[0] != "start" {
         command.retain(|value| {
@@ -73,49 +118,7 @@ fn parse() -> Result<Args> {
     })
 }
 
-fn detail(args: &Args, message: impl AsRef<str>) {
-    if !args.json && !args.quiet {
-        eprintln!("AgentCtl: {}", message.as_ref());
-    }
-}
-
-fn emit(args: &Args, command: &str, data: Value, code: i32) {
-    if args.json {
-        let mut result = json!({"schemaVersion": 3, "command": command, "exitCode": code});
-        result
-            .as_object_mut()
-            .expect("object")
-            .extend(data.as_object().expect("object").clone());
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&result).expect("serialize output")
-        );
-    } else if !args.quiet {
-        if let Some(changes) = data.get("changes").and_then(Value::as_array) {
-            if changes.is_empty() {
-                println!("Already up to date.");
-            }
-            for change in changes {
-                println!("{}", change.as_str().unwrap_or(""));
-            }
-        } else if command == "doctor" {
-            for check in data["checks"].as_array().expect("checks") {
-                println!(
-                    "{:<5} {} — {}",
-                    check["status"].as_str().unwrap_or("?"),
-                    check["id"].as_str().unwrap_or("?"),
-                    check["message"].as_str().unwrap_or("")
-                );
-            }
-            println!("Result: {}", data["status"].as_str().unwrap_or("unknown"));
-        } else {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&data).expect("serialize output")
-            );
-        }
-    }
-}
+use presentation::{detail, emit};
 
 fn cwd() -> Result<PathBuf> {
     std::env::current_dir().map_err(|e| err(10, format!("Cannot read current directory: {e}")))
@@ -136,6 +139,7 @@ fn selected(args: &Args) -> Result<workspace::Workspace> {
 }
 
 mod commands;
+mod presentation;
 
 fn run(args: &Args) -> Result<i32> {
     match args.command[0].as_str() {
@@ -157,23 +161,16 @@ pub fn main() {
     let args = match parse() {
         Ok(args) => args,
         Err(error) => {
-            eprintln!("agentctl: {error}");
+            let json_mode = std::env::args().any(|arg| arg == "--json");
+            presentation::error(&error, None, json_mode);
             std::process::exit(error.code);
         }
     };
     match run(&args) {
         Ok(code) => std::process::exit(code),
-        Err(AppError { code, message }) => {
-            if args.json {
-                println!(
-                    "{}",
-                    json!({"schemaVersion": 3, "command": args.command.first(), "exitCode": code,
-                "status": "error", "message": message})
-                );
-            } else {
-                eprintln!("agentctl error [{code}]: {message}");
-            }
-            std::process::exit(code);
+        Err(error) => {
+            presentation::error(&error, args.command.first().map(String::as_str), args.json);
+            std::process::exit(error.code);
         }
     }
 }

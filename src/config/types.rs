@@ -41,12 +41,24 @@ pub enum MarketplaceType {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
-    pub repository: String,
+    pub repository: Repository,
     #[serde(rename = "environmentVariables", default)]
     pub environment_variables: Vec<EnvVar>,
     pub specification: Specification,
     #[serde(default)]
-    pub modules: Vec<Module>,
+    pub plugins: Vec<Plugin>,
+    #[serde(default)]
+    pub paths: Vec<ProjectPath>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repository {
+    #[serde(rename = "type")]
+    pub source_type: MarketplaceType,
+    pub source: String,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,7 +86,7 @@ pub enum SpecSystem {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Module {
+pub struct ProjectPath {
     pub path: String,
     #[serde(rename = "environmentVariables", default)]
     pub environment_variables: Vec<EnvVar>,

@@ -2,7 +2,7 @@ use super::home::{agent_home, dir_hash, ensure_home};
 use super::marketplaces::{
     applies, atomic_json, marketplace_marker, parse_native_json, read_marketplace_marker,
 };
-use crate::config::{Config, Module, Plugin};
+use crate::config::{Config, Plugin, ProjectPath};
 use crate::{err, home, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,26 +11,36 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) fn module_for<'a>(
+pub(super) fn path_for<'a>(
     config: &'a Config,
     root: &Path,
     directory: &Path,
-) -> Option<&'a Module> {
+) -> Option<&'a ProjectPath> {
     config
         .manifest
         .project
-        .modules
+        .paths
         .iter()
-        .filter_map(|module| {
-            let path = root.join(&module.path);
+        .filter_map(|project_path| {
+            let path = root.join(&project_path.path);
             if directory.starts_with(&path) {
-                Some((path.components().count(), module))
+                Some((path.components().count(), project_path))
             } else {
                 None
             }
         })
         .max_by_key(|(depth, _)| *depth)
-        .map(|(_, module)| module)
+        .map(|(_, project_path)| project_path)
+}
+
+pub(super) fn plugins_for<'a>(config: &'a Config, root: &Path, directory: &Path) -> &'a [Plugin] {
+    if directory == root {
+        &config.manifest.project.plugins
+    } else {
+        path_for(config, root, directory)
+            .map(|path| path.plugins.as_slice())
+            .unwrap_or(&[])
+    }
 }
 
 fn version_parts(value: &str) -> Option<(u64, u64, u64)> {
@@ -146,14 +156,10 @@ pub fn sync_plugins(
     config: &Config,
     names: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
-    let desired: Vec<&Plugin> = module_for(config, project_root, directory)
-        .map(|m| {
-            m.plugins
-                .iter()
-                .filter(|p| applies(&p.agents, agent))
-                .collect()
-        })
-        .unwrap_or_default();
+    let desired: Vec<&Plugin> = plugins_for(config, project_root, directory)
+        .iter()
+        .filter(|p| applies(&p.agents, agent))
+        .collect();
     for plugin in &desired {
         let market = plugin
             .id
@@ -280,14 +286,10 @@ pub fn plugins_current(
         return false;
     };
     let names: BTreeSet<_> = markets.into_iter().map(|m| m.native_name).collect();
-    let desired: Vec<&Plugin> = module_for(config, project_root, directory)
-        .map(|m| {
-            m.plugins
-                .iter()
-                .filter(|p| applies(&p.agents, agent))
-                .collect()
-        })
-        .unwrap_or_default();
+    let desired: Vec<&Plugin> = plugins_for(config, project_root, directory)
+        .iter()
+        .filter(|p| applies(&p.agents, agent))
+        .collect();
     if desired.iter().any(|plugin| {
         !names.contains(
             plugin

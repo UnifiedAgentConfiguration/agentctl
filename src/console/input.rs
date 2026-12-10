@@ -1,3 +1,4 @@
+use super::format;
 use crate::{err, Result};
 use std::io::{self, IsTerminal, Write};
 
@@ -6,7 +7,7 @@ pub fn is_interactive() -> bool {
 }
 
 pub fn ask(message: &str) -> Result<String> {
-    print!("{message}");
+    print!("{}", format::prompt(message));
     io::stdout()
         .flush()
         .map_err(|e| err(2, format!("Cannot write prompt: {e}")))?;

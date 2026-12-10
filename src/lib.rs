@@ -14,6 +14,30 @@ pub type Result<T> = std::result::Result<T, AppError>;
 pub struct AppError {
     pub code: i32,
     pub message: String,
+    pub title: Option<String>,
+    pub context: Option<Box<ErrorContext>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorContext {
+    pub file: Option<PathBuf>,
+    pub line: Option<usize>,
+    pub field: Option<String>,
+    pub expected: Option<String>,
+    pub found: Option<String>,
+    pub help: Option<String>,
+}
+
+impl AppError {
+    pub fn titled(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn with_context(mut self, context: ErrorContext) -> Self {
+        self.context = Some(Box::new(context));
+        self
+    }
 }
 impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -26,6 +50,8 @@ pub fn err(code: i32, message: impl Into<String>) -> AppError {
     AppError {
         code,
         message: message.into(),
+        title: None,
+        context: None,
     }
 }
 

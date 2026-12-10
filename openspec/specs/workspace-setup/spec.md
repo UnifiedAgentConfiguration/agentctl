@@ -22,12 +22,12 @@ Setup SHALL read the named private directory or the current directory. With no `
 
 ### Requirement: Link shared private files
 
-Setup SHALL create direct symlinks to the private root's `AGENTS.md` and `CLAUDE.md` at the code root and each module root. For `specification.type: openspec`, it SHALL also link the private specification directory at `specification.path` in each root. It SHALL preserve tracked files, existing files, and changed symlinks. Each generated link SHALL be excluded by an exact anchored entry in the checkout's Git-local `info/exclude`.
+Setup SHALL create direct symlinks to the private root's `AGENTS.md` and `CLAUDE.md` at the code root and each root listed in `project.paths`. For `specification.type: openspec`, it SHALL also link the private specification directory at `specification.path` in each root. It SHALL preserve tracked files, existing files, and changed symlinks. Each generated link SHALL be excluded by an exact anchored entry in the checkout's Git-local `info/exclude`.
 
 #### Scenario: Update an instruction in a monorepo
 
 - **WHEN** a private `AGENTS.md` changes after setup
-- **THEN** the code root and every module immediately read the changed content through their symlinks
+- **THEN** the code root and every configured project path immediately read the changed content through their symlinks
 
 #### Scenario: Public project owns the destination
 
@@ -45,7 +45,7 @@ For `specification.type: speckit`, `specification.path` SHALL be `.specify` in t
 
 ### Requirement: Record only machine-local checkout paths
 
-Setup SHALL store canonical absolute private and code paths, the manifest digest, project roots, and managed links in machine-local workspace state under `~/.agentctl/workspaces/`. The private manifest SHALL contain only Git sources and repository-relative module paths. `AGENTCTL_USER_HOME` MAY override the user home for isolated runs.
+Setup SHALL store canonical absolute private and code paths, the manifest digest, project roots, and managed links in machine-local workspace state under `~/.agentctl/workspaces/`. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTCTL_USER_HOME` MAY override the user home for isolated runs.
 
 #### Scenario: Two developers use one private manifest
 

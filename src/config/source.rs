@@ -164,3 +164,45 @@ pub fn marketplace_source(config: &Config, entry: &Marketplace) -> Result<String
         MarketplaceType::Github | MarketplaceType::Remote => Ok(git_source(&entry.source)?.source),
     }
 }
+
+pub fn repository_source(config: &Config) -> Result<String> {
+    let repository = &config.manifest.project.repository;
+    let base = match repository.source_type {
+        MarketplaceType::Local => {
+            let path = if repository.source == "~" {
+                home()?
+            } else if let Some(rest) = repository.source.strip_prefix("~/") {
+                home()?.join(rest)
+            } else {
+                let path = PathBuf::from(&repository.source);
+                if path.is_absolute() {
+                    path
+                } else {
+                    config.root.join(path)
+                }
+            };
+            let path = canonical(&path)?;
+            if !path.is_dir() {
+                return Err(err(11, format!("Local repository source {} is not a directory. Correct project.repository.source.", path.display())));
+            }
+            let slash_path = path.to_string_lossy().replace('\\', "/");
+            let slash_path = slash_path
+                .bytes()
+                .map(|byte| match byte {
+                    b' ' | b'#' | b'%' | b'?' | 0x80..=0xff => format!("%{byte:02X}"),
+                    _ => (byte as char).to_string(),
+                })
+                .collect::<String>();
+            #[cfg(windows)]
+            let url = format!("file:///{slash_path}");
+            #[cfg(not(windows))]
+            let url = format!("file://{slash_path}");
+            url
+        }
+        MarketplaceType::Github | MarketplaceType::Remote => repository.source.clone(),
+    };
+    Ok(match &repository.reference {
+        Some(reference) => format!("{base}#{reference}"),
+        None => base,
+    })
+}

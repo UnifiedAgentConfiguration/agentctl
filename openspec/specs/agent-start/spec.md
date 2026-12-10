@@ -8,9 +8,9 @@ Wrap native Codex and Claude CLI calls while selecting the code root, directory-
 
 ### Requirement: Resolve root and invocation identity separately
 
-AgentCtl SHALL find the Git worktree root from the invocation directory. Without a Git worktree it SHALL use the nearest instruction directory, then the invocation directory. The native process SHALL run at that root. The canonical absolute invocation directory SHALL determine the module and `dir_hash`, computed as lowercase hexadecimal MD5 of its UTF-8 path.
+AgentCtl SHALL find the Git worktree root from the invocation directory. Without a Git worktree it SHALL use the nearest instruction directory, then the invocation directory. The native process SHALL run at that root. The canonical absolute invocation directory SHALL determine the matching project path and `dir_hash`, computed as lowercase hexadecimal MD5 of its UTF-8 path.
 
-#### Scenario: Start from a monorepo module
+#### Scenario: Start from a monorepo project path
 
 - **WHEN** `agentctl start codex resume` runs from `frontend/`
 - **THEN** Codex runs at the Git root, receives `resume`, and uses the managed home for the absolute `frontend/` path
@@ -33,11 +33,11 @@ AgentCtl SHALL set `CLAUDE_CONFIG_DIR=$HOME/.agentctl/claude/$dir_hash`, `ENABLE
 - **WHEN** a project declares no marketplaces or plugins
 - **THEN** Claude starts from a clean managed home with claude.ai connectors and nonessential syncing disabled
 
-### Requirement: Apply project and module environment
+### Requirement: Apply project and path environment
 
-Project environment variables SHALL apply first. Variables from the nearest module containing the invocation directory SHALL override them. AgentCtl's isolation variables SHALL take precedence over manifest values. Native exit status SHALL be propagated. `start` MAY run without a registered workspace using the same root lookup and isolated home, without project-specific configuration.
+Project environment variables SHALL apply first. Variables from the nearest configured project path containing the invocation directory SHALL override them. AgentCtl's isolation variables SHALL take precedence over manifest values. Native exit status SHALL be propagated. `start` MAY run without a registered workspace using the same root lookup and isolated home, without project-specific configuration.
 
 #### Scenario: Module overrides project variable
 
-- **WHEN** both project and selected module declare the same variable
-- **THEN** the native agent receives the module value
+- **WHEN** both project and selected path declare the same variable
+- **THEN** the native agent receives the path value

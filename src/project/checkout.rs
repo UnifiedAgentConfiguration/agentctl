@@ -59,7 +59,7 @@ pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<
     } else {
         format!("https://github.com/{}.git", parsed.source)
     };
-    eprintln!("AgentCtl: cloning {url} into {}", target.display());
+    crate::console::format::info(format!("Cloning {url} into {}", target.display()));
     let output = Command::new("git")
         .arg("clone")
         .arg(&url)

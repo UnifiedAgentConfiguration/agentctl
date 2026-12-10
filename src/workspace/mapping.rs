@@ -1,5 +1,5 @@
 use super::state::{lock, save, Link, Workspace};
-use crate::config::{canonical, git_source, inside, load, Config, SpecSystem};
+use crate::config::{canonical, git_source, inside, load, repository_source, Config, SpecSystem};
 use crate::{err, Result};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -41,17 +41,17 @@ pub(super) fn remote_matches(target: &Path, expected: &str) -> Result<()> {
 pub(super) fn project_roots(config: &Config, target: &Path) -> Result<Vec<PathBuf>> {
     let mut roots = vec![target.to_path_buf()];
     let mut seen = BTreeSet::from([target.to_path_buf()]);
-    if !config.manifest.project.modules.is_empty() {
-        for project in &config.manifest.project.modules {
-            let relative = crate::config::safe_relative(&project.path, "module path")?;
-            let root = canonical(&target.join(relative)).map_err(|e| err(11, format!("Module '{}' is not available in checkout {}: {} Create the directory or remove the module from project.yaml.", project.path, target.display(), e.message)))?;
+    if !config.manifest.project.paths.is_empty() {
+        for project in &config.manifest.project.paths {
+            let relative = crate::config::safe_relative(&project.path, "project path")?;
+            let root = canonical(&target.join(relative)).map_err(|e| err(11, format!("Project path '{}' is not available in checkout {}: {} Create the directory or remove the path from project.yaml.", project.path, target.display(), e.message)))?;
             if root == target {
                 continue;
             }
             if !inside(&root, target) || !root.is_dir() || !seen.insert(root.clone()) {
                 return Err(err(
                     11,
-                    format!("Module path '{}' is duplicated, not a directory, or escapes checkout {}. Correct project.modules[].path.", project.path, target.display()),
+                    format!("Project path '{}' is duplicated, not a directory, or escapes checkout {}. Correct project.paths[].path.", project.path, target.display()),
                 ));
             }
             roots.push(root);
@@ -246,7 +246,7 @@ pub fn setup(
     {
         return Err(err(11, format!("Setup target {} is not the Git worktree root. Pass the repository root directory to --target.", target.display())));
     }
-    remote_matches(&target, &config.manifest.project.repository)?;
+    remote_matches(&target, &repository_source(&config)?)?;
     let roots = project_roots(&config, &target)?;
     let desired = links(&config, &roots, &target)?;
     if let Some(previous) = &workspace.target_root {
@@ -286,8 +286,8 @@ pub fn setup(
         }
     }
     let mut updated = workspace.clone();
+    updated.repository_source = repository_source(&config)?;
     updated.manifest_digest = config.digest;
-    updated.repository_source = config.manifest.project.repository;
     updated.target_root = Some(target.clone());
     updated.project_roots = roots;
     updated.links = desired;
