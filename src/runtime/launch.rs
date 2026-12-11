@@ -111,10 +111,7 @@ pub fn launch(
     let selected = config
         .as_ref()
         .and_then(|config| path_for(config, &root, &invocation));
-    let launch_dir = match selected {
-        Some(path) => canonical(&root.join(&path.path))?,
-        None => root.clone(),
-    };
+    let launch_dir = root.clone();
     let mut command = Command::new(executable);
     command.current_dir(&launch_dir).env("PWD", &launch_dir);
     if let Some(config) = &config {

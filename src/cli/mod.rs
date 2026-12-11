@@ -42,7 +42,7 @@ fn print_help() {
     );
     command(
         "start <codex|claude> [ARGS...]",
-        "Launch the native agent with project and path configuration",
+        "Launch an agent in the loaded or selected workspace target",
     );
     command(
         "upgrade [--tag TAG]",

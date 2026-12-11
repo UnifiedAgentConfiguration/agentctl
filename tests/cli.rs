@@ -83,6 +83,23 @@ impl Fixture {
             .output()
             .unwrap()
     }
+    fn run_loaded(&self, cwd: &Path, args: &[&str]) -> Output {
+        let paths = std::env::join_paths(std::iter::once(self.bin.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_agentctl"))
+            .args(args)
+            .current_dir(cwd)
+            .env("AGENTCTL_USER_HOME", &self.home)
+            .env(
+                "AGENTCTL_WORKSPACE_ID",
+                agentctl::workspace::id(&fs::canonicalize(&self.private).unwrap()).unwrap(),
+            )
+            .env("PATH", paths)
+            .output()
+            .unwrap()
+    }
     fn json(&self, cwd: &Path, args: &[&str]) -> Value {
         let output = self.run(cwd, args);
         assert!(
@@ -120,7 +137,7 @@ fn help_groups_commands_and_rejects_removed_entries() {
         "Clone or bind and configure a code checkout",
         "Check workspace configuration and managed files",
         "Refresh or bootstrap a checkout from project configuration",
-        "Launch the native agent with project and path configuration",
+        "Launch an agent in the loaded or selected workspace target",
         "Install the latest AgentCtl release or a selected tag",
         "List, inspect, clean up, load, or unload workspaces",
         "Print machine-readable JSON",
@@ -609,7 +626,7 @@ fn start_with_workspace_drift_recommends_update() {
     let f = Fixture::new(false);
     f.setup();
     fs::remove_file(f.repo.join("AGENTS.md")).unwrap();
-    let result = f.run(&f.repo, &["--json", "start", "codex"]);
+    let result = f.run_loaded(&f.repo, &["--json", "start", "codex"]);
     assert_eq!(result.status.code(), Some(17));
     let error: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert!(error["message"]
@@ -617,6 +634,36 @@ fn start_with_workspace_drift_recommends_update() {
         .unwrap()
         .contains("agentctl update"));
     assert!(!error["message"].as_str().unwrap().contains("rerun setup"));
+}
+
+#[cfg(unix)]
+#[test]
+fn start_uses_loaded_workspace_outside_checkout_and_requires_selection_without_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(false);
+    f.setup();
+    let agent = f.bin.join("codex");
+    fs::write(&agent, "#!/bin/sh\nprintf 'PWD:%s\\n' \"$PWD\"\n").unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let started = f.run_loaded(&f.home, &["start", "codex"]);
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(String::from_utf8_lossy(&started.stdout).contains(&format!(
+        "PWD:{}",
+        fs::canonicalize(&f.repo).unwrap().display()
+    )));
+
+    let unselected = f.run(&f.home, &["--json", "start", "codex"]);
+    assert_eq!(unselected.status.code(), Some(2));
+    let message: Value = serde_json::from_slice(&unselected.stdout).unwrap();
+    assert!(message["message"]
+        .as_str()
+        .unwrap()
+        .contains("workspace load"));
 }
 
 #[test]
@@ -725,6 +772,46 @@ fn workspace_cleanup_prunes_missing_private_project_without_deleting_checkout() 
             .unwrap()
             .is_empty()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_start_loads_selected_workspace_before_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let binary = temp.path().join("agentctl");
+    fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = workspace ] && [ \"$2\" = load ]; then\n  echo 'export AGENTCTL_WORKSPACE_ID=chosen'\nelse\n  printf 'START:%s:%s\\n' \"$AGENTCTL_WORKSPACE_ID\" \"$*\"\nfi\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(temp.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+    for shell in ["bash", "zsh"] {
+        let executable = format!("/bin/{shell}");
+        if !Path::new(&executable).is_file() {
+            continue;
+        }
+        let init = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+            .args(["workspace", "shell-init", shell])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        let output = Command::new(&executable)
+            .args(["-c", "eval \"$AGENTCTL_INIT\"; agentctl start codex; printf 'LOADED:%s\\n' \"$AGENTCTL_WORKSPACE_ID\""])
+            .env("AGENTCTL_INIT", String::from_utf8(init.stdout).unwrap())
+            .env_remove("AGENTCTL_WORKSPACE_ID")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("START:chosen:start codex"), "{shell}: {text}");
+        assert!(text.contains("LOADED:chosen"), "{shell}: {text}");
+    }
 }
 
 #[cfg(unix)]
@@ -867,7 +954,7 @@ fn workspace_shell_quotes_project_environment_values() {
 
 #[cfg(unix)]
 #[test]
-fn start_uses_nearest_project_path_and_project_wide_home() {
+fn start_uses_loaded_workspace_target_and_project_wide_home() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
     f.setup();
@@ -880,7 +967,7 @@ fn start_uses_nearest_project_path_and_project_wide_home() {
     let invocation = selected.join("src");
     fs::create_dir(&invocation).unwrap();
     let hash = agentctl::runtime::dir_hash(&f.repo).unwrap();
-    let codex = f.run(&invocation, &["start", "codex", "resume", "--last"]);
+    let codex = f.run_loaded(&invocation, &["start", "codex", "resume", "--last"]);
     assert!(
         codex.status.success(),
         "{}",
@@ -890,7 +977,7 @@ fn start_uses_nearest_project_path_and_project_wide_home() {
     assert!(
         text.contains(&format!(
             "PWD:{}",
-            fs::canonicalize(&selected).unwrap().display()
+            fs::canonicalize(&f.repo).unwrap().display()
         )),
         "{text}"
     );
@@ -901,7 +988,7 @@ fn start_uses_nearest_project_path_and_project_wide_home() {
     )));
     assert!(text.contains("PROJECT_FLAG:1"));
     assert!(text.contains("MODULE_FLAG:frontend"));
-    let claude = f.run(&invocation, &["start", "claude", "--resume", "session"]);
+    let claude = f.run_loaded(&invocation, &["start", "claude", "--resume", "session"]);
     assert!(
         claude.status.success(),
         "{}",
@@ -911,7 +998,7 @@ fn start_uses_nearest_project_path_and_project_wide_home() {
     assert!(
         text.contains(&format!(
             "PWD:{}",
-            fs::canonicalize(&selected).unwrap().display()
+            fs::canonicalize(&f.repo).unwrap().display()
         )),
         "{text}"
     );
@@ -1086,7 +1173,7 @@ fn marketplace_and_project_plugin_use_native_name_and_check_version() {
     assert!(recorded.contains("plugin add root-tool@native-market --json"));
     assert_eq!(recorded.matches("plugin marketplace add").count(), 1);
     f.setup();
-    let started = f.run(&f.repo.join("frontend"), &["start", "codex", "resume"]);
+    let started = f.run_loaded(&f.repo.join("frontend"), &["start", "codex", "resume"]);
     assert!(
         started.status.success(),
         "{}",
@@ -1350,7 +1437,7 @@ fn speckit_selects_private_root_without_linking_specify() {
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let output = f.run(&f.repo, &["start", "claude", "--help"]);
+    let output = f.run_loaded(&f.repo, &["start", "claude", "--help"]);
     assert!(
         output.status.success(),
         "{}",
@@ -1605,7 +1692,7 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
     fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
     let offline = f.private.join("offline-market");
     fs::rename(&source, &offline).unwrap();
-    let started = f.run(&f.repo.join("frontend"), &["start", "codex"]);
+    let started = f.run_loaded(&f.repo.join("frontend"), &["start", "codex"]);
     assert!(
         started.status.success(),
         "{}",

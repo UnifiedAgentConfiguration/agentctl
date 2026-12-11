@@ -184,7 +184,7 @@ eval "$(agentctl workspace shell-init zsh)"  # zsh
 Invoke-Expression (agentctl workspace shell-init powershell | Out-String)
 ```
 
-Then run `agentctl workspace load PROJECT_ID` to enter its registered checkout and export root-level `project.environmentVariables` plus `AGENTCTL_WORKSPACE_NAME`. Run `agentctl workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. Without a project ID, `load` opens an arrow-key selector with the current workspace first and the rest sorted alphabetically. Path-specific environment variables remain tied to `agentctl start` from the matching path.
+Then run `agentctl workspace load PROJECT_ID` to enter its registered checkout and export root-level `project.environmentVariables` plus `AGENTCTL_WORKSPACE_NAME`. Run `agentctl workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. Without a project ID, `load` opens an arrow-key selector with the current workspace first and the rest sorted alphabetically. `agentctl start codex` or `agentctl start claude` uses the loaded workspace and launches from its checkout root. If no workspace is loaded, `start` opens the same selector; with shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
 
 ## Plugins and standalone skills
 
@@ -211,6 +211,6 @@ AgentCtl finds each named `SKILL.md` in its source and copies the containing ski
 
 Place root templates under `instructions/` and path templates under matching subdirectories, such as `instructions/frontend/AGENTS.md`. Setup copies Markdown templates and appends scope rules to each resulting `AGENTS.md`. It also creates an `AGENTS.md` for a configured path with skills even when no path template exists. The rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They explicitly exclude skills selected only for other paths, even when an agent can see them. Plugin IDs are listed because AgentCtl does not know the names of all skills bundled inside each plugin. These are instructions to the agent, not a hard runtime boundary. Where Claude Code is configured, AgentCtl writes a sibling `CLAUDE.md` containing `@AGENTS.md`. It keeps templates untouched and excludes managed checkout files and directories with Git-local `info/exclude`.
 
-Start from a configured path with `cd PROJECT_REPOSITORY_DIR/frontend && agentctl start codex`. Git-backed skills use their installed cache during start. Skill selections and instructions guide agent behavior. Hard filesystem boundaries require a separately constrained execution environment.
+Start the agent with `agentctl start codex` after loading a workspace, or choose one when prompted. Git-backed skills use their installed cache during start. Skill selections and instructions guide agent behavior. Hard filesystem boundaries require a separately constrained execution environment.
 
 See the [manifest contract](openspec/specs/project-manifest/spec.md) and [standalone skill contract](openspec/specs/standalone-skills/spec.md).

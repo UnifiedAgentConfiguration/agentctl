@@ -1,4 +1,5 @@
 use super::super::*;
+use super::workspace_selector;
 
 pub(crate) fn run(args: &Args) -> Result<i32> {
     let agent = args.command.get(1).ok_or_else(|| {
@@ -7,23 +8,35 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             "Usage: agentctl start <codex|claude> [native arguments...]",
         )
     })?;
+    let entries = workspace_selector::loadable()?;
+    let workspace = match std::env::var("AGENTCTL_WORKSPACE_ID") {
+        Ok(id) => entries
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| err(10, format!("Loaded workspace {id} is not available. Run 'agentctl workspace list' or load another workspace.")))?,
+        Err(_) => {
+            if args.json {
+                return Err(err(2, "No workspace is loaded. Select one interactively with 'agentctl workspace load' before using --json start."));
+            }
+            entries[workspace_selector::pick(&entries)?].clone()
+        }
+    };
+    let root = workspace.target_root.as_ref().expect("loadable checkout");
     let invocation = cwd()?;
-    let (root, reason) = project::checkout::project_root(&invocation)?;
     detail(
         args,
-        format!("Selected project root {} via {reason}", root.display()),
+        format!(
+            "Starting in workspace '{}' at {}",
+            workspace.project_id,
+            root.display()
+        ),
     );
-    let workspace = match workspace::discover(&root) {
-        Ok(value) => Some(value),
-        Err(error) if error.message == "No workspace associated with this directory" => None,
-        Err(error) => return Err(error),
-    };
     runtime::launch(
         agent,
         &args.command[2..],
-        &root,
+        root,
         &invocation,
-        workspace.as_ref(),
+        Some(&workspace),
         !args.quiet && !args.json,
     )
 }
