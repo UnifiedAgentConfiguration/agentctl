@@ -945,6 +945,55 @@ fn marketplace_and_project_plugin_use_native_name_and_check_version() {
 
 #[cfg(unix)]
 #[test]
+fn update_refreshes_only_unpinned_native_marketplaces() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(false);
+    let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    f.write_manifest(&original.replace(
+        "marketplaces: []",
+        "marketplaces:\n  - type: github\n    source: acme/live\n  - type: github\n    source: acme/pinned\n    ref: v1.0.0",
+    ));
+    for (agent, listing) in [
+        (
+            "codex",
+            r#"{"marketplaces":[{"name":"live"},{"name":"pinned"}]}"#,
+        ),
+        ("claude", r#"[{"name":"live"},{"name":"pinned"}]"#),
+    ] {
+        let log = f.home.join(format!("{agent}.log"));
+        let script = f.bin.join(agent);
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in\n  *'marketplace list'*) printf '%s\\n' '{}' ;;\n  *'marketplace add acme/live'*) echo '{{\"name\":\"live\"}}' ;;\n  *'marketplace add acme/pinned'*) echo '{{\"name\":\"pinned\"}}' ;;\n  *'marketplace upgrade live'*|*'marketplace update live'*) echo '{{}}' ;;\nesac\n",
+                log.display(), listing
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.setup();
+    for agent in ["codex", "claude"] {
+        let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
+        assert!(log.contains("marketplace add acme/live"));
+        assert!(log.contains("marketplace add acme/pinned"));
+        assert!(!log.contains("marketplace upgrade"));
+        assert!(!log.contains("marketplace update"));
+    }
+    f.json(&f.repo, &["--json", "update"]);
+    for (agent, action) in [("codex", "upgrade"), ("claude", "update")] {
+        let log = fs::read_to_string(f.home.join(format!("{agent}.log"))).unwrap();
+        assert_eq!(
+            log.matches(&format!("marketplace {action} live --json"))
+                .count(),
+            1
+        );
+        assert!(!log.contains(&format!("marketplace {action} pinned")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn plugin_without_version_does_not_require_native_version_output() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);

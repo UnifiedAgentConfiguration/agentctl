@@ -1,5 +1,5 @@
 use super::home::{agent_home, dir_hash, ensure_home};
-use crate::config::{marketplace_source, Config, Marketplace};
+use crate::config::{marketplace_source, Config, Marketplace, MarketplaceType};
 use crate::{err, home, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +37,15 @@ fn marketplace_key(entry: &Marketplace) -> String {
         entry.reference.as_deref().unwrap_or(""),
         entry.sparse.as_deref().unwrap_or("")
     )
+}
+
+fn refreshable(entry: &Marketplace) -> bool {
+    entry.source_type != MarketplaceType::Local
+        && entry.reference.is_none()
+        && crate::config::git_source(&entry.source)
+            .ok()
+            .and_then(|source| source.reference)
+            .is_none()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +202,7 @@ pub fn sync_marketplaces(
     agent: &str,
     directory: &Path,
     config: &Config,
+    refresh: bool,
 ) -> Result<(BTreeSet<String>, Vec<String>)> {
     let entries = marketplaces(config, agent);
     let marker = marketplace_marker(agent, directory)?;
@@ -206,6 +216,67 @@ pub fn sync_marketplaces(
         return Err(err(12, format!("A registered {agent} marketplace is missing from native home {}. Remove state {} after reviewing the home, then rerun setup.", agent_home(agent, directory)?.display(), marker.display())));
     }
     let mut changes = Vec::new();
+    if refresh {
+        let existing = applied.len();
+        for (entry, item) in entries.iter().zip(applied.iter()).take(existing) {
+            if !refreshable(entry) {
+                continue;
+            }
+            let agent_path = agent_home(agent, directory)?;
+            let executable = crate::find_executable(agent).ok_or_else(|| {
+                err(
+                    12,
+                    format!("Native {agent} CLI is missing. Install it and ensure it is on PATH."),
+                )
+            })?;
+            let action = if agent == "claude" {
+                "update"
+            } else {
+                "upgrade"
+            };
+            let mut command = Command::new(executable);
+            command
+                .args(["plugin", "marketplace", action, &item.native_name, "--json"])
+                .current_dir(directory)
+                .env(
+                    if agent == "claude" {
+                        "CLAUDE_CONFIG_DIR"
+                    } else {
+                        "CODEX_HOME"
+                    },
+                    &agent_path,
+                );
+            if agent == "claude" {
+                command
+                    .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+            }
+            let output = command.output().map_err(|e| {
+                err(
+                    12,
+                    format!(
+                        "Cannot refresh {agent} marketplace '{}': {e}",
+                        item.native_name
+                    ),
+                )
+            })?;
+            if !output.status.success() {
+                return Err(err(
+                    12,
+                    format!(
+                        "{agent} marketplace refresh failed for '{}': {}",
+                        item.native_name,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ),
+                ));
+            }
+            changes.push(format!(
+                "Refreshed {agent} marketplace '{}' for {}",
+                item.native_name,
+                directory.display()
+            ));
+        }
+    }
     if applied.len() < entries.len() {
         let agent_path = ensure_home(agent, directory)?;
         let executable = crate::find_executable(agent).ok_or_else(|| err(12, format!("Native {agent} CLI is missing. Install it and ensure it is on PATH before setup.")))?;

@@ -47,7 +47,7 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 2. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` against an existing checkout to preview copies, specification links, and native registration.
 3. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. In an interactive terminal, setup opens a profile selector and saves choices in the private project.
 4. Run `agentctl doctor` from the checkout to check for drift.
-5. Run `agentctl update` from the checkout to apply changes from the private project or repair missing managed files. Use `agentctl update --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
+5. Run `agentctl update` from the checkout to apply changes from the private project, refresh unpinned Git Marketplaces, or repair missing managed files. Use `agentctl update --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
 
 A teammate with a fresh machine can run `agentctl update PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentctl/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive update from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the lead developer's choices.
 
@@ -163,7 +163,7 @@ selections:
     hooks: [ai:context]
 ```
 
-`update` reads this file without asking again. It applies current forced profiles and hooks, plus previously selected optional profiles and accepted hooks. A new hook added to an optional profile stays inactive until setup is run again and that hook is selected. Setup and update refuse to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
+`update` reads this file without asking again. It fetches current Marketplace profiles, applies forced profiles and hooks, and updates previously selected optional profiles and accepted hooks. New optional profiles and hooks stay inactive until interactive setup selects them. For native plugins, update refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Setup and update refuse to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
 `forced` means AgentCtl installs the profile configuration automatically when its Marketplace is declared. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. Native agents may still require the user to trust project hooks before executing them. `agentctl doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
 

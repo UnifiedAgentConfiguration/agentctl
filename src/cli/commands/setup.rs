@@ -106,7 +106,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             args,
             "Preparing isolated agent homes, marketplaces, and configured plugins",
         );
-        changes.extend(runtime::prepare_workspace(&new, &config)?);
+        changes.extend(runtime::prepare_workspace(&new, &config, false)?);
         let (checks, code) = workspace::doctor_installed(&new)?;
         if code != 0 {
             return Err(err(code, format!("Setup completed with diagnostic failures: {}. Run 'agentctl doctor' for details, then 'agentctl update' to retry managed repairs.",

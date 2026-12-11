@@ -8,7 +8,11 @@ use crate::{err, Result};
 use std::path::Path;
 use std::process::Command;
 
-pub fn prepare_workspace(workspace: &Workspace, config: &Config) -> Result<Vec<String>> {
+pub fn prepare_workspace(
+    workspace: &Workspace,
+    config: &Config,
+    refresh: bool,
+) -> Result<Vec<String>> {
     let root = workspace
         .target_root
         .as_ref()
@@ -22,7 +26,7 @@ pub fn prepare_workspace(workspace: &Workspace, config: &Config) -> Result<Vec<S
             "codex"
         };
         ensure_home(native, root)?;
-        let (names, market_changes) = sync_marketplaces(native, root, config)?;
+        let (names, market_changes) = sync_marketplaces(native, root, config, refresh)?;
         changes.extend(market_changes);
         changes.extend(sync_plugins(native, root, root, config, &names)?);
         changes.extend(sync_defaults(native, root, config)?);

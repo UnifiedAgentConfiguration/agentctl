@@ -4,13 +4,25 @@
 
 ## Purpose
 
-Register declared Marketplace sources and install plugins once per managed project and native agent. Plugins may contain MCP servers, hooks, and bundled skills; all of these are project-wide. Standalone skills and path scope are specified in [Standalone skills](../standalone-skills/spec.md).
+Register declared Marketplace sources, refresh unpinned sources on update, and install plugins once per managed project and native agent. Plugins may contain MCP servers, hooks, and bundled skills; all of these are project-wide. Standalone skills and path scope are specified in [Standalone skills](../standalone-skills/spec.md).
 
 ## Requirements
 
 ### Requirement: Register applicable marketplaces
 
 Setup SHALL register each applicable Marketplace with the native agent CLI and record the native name returned by that CLI. Codex SHALL receive supported `--ref` and `--sparse` options. Claude SHALL receive `source#ref`, `--sparse`, and `--scope user` as applicable. A Marketplace restricted by `agents` SHALL apply only to those agents.
+
+Update SHALL refresh each already registered Git Marketplace without a `ref` through the native agent CLI. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Setup SHALL not refresh already registered native Marketplaces. A failed native refresh SHALL fail update without removing its registration.
+
+#### Scenario: Refresh an unpinned Marketplace
+
+- **WHEN** update runs with a registered Git Marketplace that has no `ref`
+- **THEN** AgentCtl asks the native agent to refresh that Marketplace before checking installed plugins
+
+#### Scenario: Keep a selected Marketplace revision
+
+- **WHEN** update runs with a registered Git Marketplace that declares a `ref`
+- **THEN** AgentCtl keeps the selected native Marketplace revision and does not request a refresh
 
 #### Scenario: Native Marketplace name
 

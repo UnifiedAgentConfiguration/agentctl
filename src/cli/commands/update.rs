@@ -74,7 +74,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .filter(|entry| entry.plugins)
         {
             changes.push(format!(
-                "Would register or verify native Marketplace source '{}' for {}",
+                "Would reconcile native Marketplace source '{}' for {} (refresh unpinned Git registrations)",
                 marketplace.source,
                 target.display()
             ));
@@ -97,7 +97,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             ));
         }
     } else {
-        changes.extend(runtime::prepare_workspace(&updated, &config)?);
+        changes.extend(runtime::prepare_workspace(&updated, &config, true)?);
         let (checks, code) = workspace::doctor_installed(&updated)?;
         if code != 0 {
             return Err(err(code, format!("Update completed with diagnostic failures: {}. Run 'agentctl doctor' for details.",
