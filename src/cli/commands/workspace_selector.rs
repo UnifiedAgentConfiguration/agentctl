@@ -1,4 +1,5 @@
 use agentctl::{config, console, err, workspace, workspace::Workspace, Result};
+use crossterm::event::KeyCode;
 
 pub(super) fn loadable() -> Result<Vec<Workspace>> {
     let mut entries = workspace::list()?
@@ -39,20 +40,65 @@ pub(super) fn loadable() -> Result<Vec<Workspace>> {
 }
 
 pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
-    let rows = entries
-        .iter()
-        .map(|entry| {
+    let mut tui = console::tui::Tui::new()?;
+    let mut cursor = 0usize;
+    loop {
+        let rows = entries
+            .iter()
+            .map(|entry| entry.project_id.clone())
+            .collect::<Vec<_>>();
+        let selected = &entries[cursor];
+        let declared = config::load(&selected.config_root).ok();
+        let details = vec![
+            format!("ID                  {}", selected.project_id),
+            format!("Config directory    {}", selected.config_root.display()),
+            format!("Repository          {}", selected.repository_source),
             format!(
-                "{}  {}  [private: {}]",
-                entry.project_id,
-                entry
+                "Target directory    {}",
+                selected
                     .target_root
                     .as_ref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-                entry.config_root.display()
-            )
-        })
-        .collect::<Vec<_>>();
-    Ok(console::select("Select a workspace", &rows, false)?[0])
+                    .unwrap_or_default()
+            ),
+            format!(
+                "Agents              {}",
+                declared
+                    .as_ref()
+                    .map(|c| c.manifest.agents.join(", "))
+                    .unwrap_or_else(|| "Unavailable".into())
+            ),
+            format!(
+                "Specification       {}",
+                declared
+                    .as_ref()
+                    .map(|c| match c.manifest.project.specification.system {
+                        config::SpecSystem::Openspec => "openspec",
+                        config::SpecSystem::Speckit => "speckit",
+                    })
+                    .unwrap_or("Unavailable")
+            ),
+        ];
+        tui.draw(|frame| {
+            let body = console::tui::shell(
+                frame,
+                "WORKSPACE LOAD",
+                "SELECT WORKSPACE",
+                "Which workspace do you want to load?",
+                "↑↓ Select workspace  ·  Enter Load  ·  Esc Cancel",
+                &selected.project_id,
+                &format!("{} workspaces", entries.len()),
+            );
+            let [left, right] = console::tui::columns(body);
+            console::tui::list(frame, left, "WORKSPACES", &rows, cursor, console::tui::TEAL);
+            console::tui::details(frame, right, &selected.project_id.to_uppercase(), &details);
+        })?;
+        match tui.key()?.code {
+            KeyCode::Up => cursor = cursor.saturating_sub(1),
+            KeyCode::Down => cursor = (cursor + 1).min(entries.len() - 1),
+            KeyCode::Enter => return Ok(cursor),
+            KeyCode::Esc => return Err(err(2, "Workspace selection cancelled.")),
+            _ => {}
+        }
+    }
 }

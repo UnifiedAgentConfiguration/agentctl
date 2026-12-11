@@ -10,6 +10,8 @@ Register declared Marketplace sources, refresh unpinned sources on update, and i
 
 ### Requirement: Register applicable marketplaces
 
+An applicable Marketplace has its legacy `plugins` capability enabled and includes `plugins` in its `artefacts` list; both default to enabled. The `agents`, `mcp`, and `skills` artifact kinds are catalog classifications and do not imply a native installation command by themselves.
+
 Setup SHALL register each applicable Marketplace with the native agent CLI and record the native name returned by that CLI. Codex SHALL receive supported `--ref` and `--sparse` options. Claude SHALL receive `source#ref`, `--sparse`, and `--scope user` as applicable. A Marketplace restricted by `agents` SHALL apply only to those agents.
 
 Update SHALL refresh each already registered Git Marketplace without a `ref` through the native agent CLI. A `ref` in the Marketplace declaration or source SHALL keep the native Marketplace at that selected revision. Local Marketplace sources SHALL be read from their existing path without a native refresh. Setup SHALL not refresh already registered native Marketplaces. A failed native refresh SHALL fail update without removing its registration.
@@ -31,7 +33,7 @@ Update SHALL refresh each already registered Git Marketplace without a `ref` thr
 
 ### Requirement: Install plugins once per project and agent
 
-Setup SHALL invoke `codex plugin add` or `claude plugin install` for plugins in `project.plugins`, using one managed home per code repository and agent. The same managed home SHALL be used when starting from any configured project path. Path declarations SHALL NOT accept plugins. Bundled plugin skills SHALL remain project-wide.
+Setup SHALL invoke `codex plugin add` or `claude plugin install` for plugins in top-level `plugins`, using one managed home per code repository and agent. The same managed home SHALL be used when starting from any configured project path. Path declarations SHALL NOT accept plugins. Bundled plugin skills SHALL remain project-wide.
 
 AgentCtl SHALL NOT automatically approve native confirmation prompts. Neither native install command selects a plugin version. An optional exact or caret Semver constraint SHALL be checked against the installed native version after installation and during diagnostics. A mismatch SHALL fail with guidance to update the plugin or Marketplace, pin a compatible Marketplace ref, or change the constraint. The native CLI may already have installed the incompatible version.
 

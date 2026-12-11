@@ -10,13 +10,21 @@ use crate::profiles;
 use crate::{Check, Result};
 
 pub fn doctor(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
-    check_workspace(workspace, skills::ResolveMode::Preview)
+    check_workspace(workspace, skills::ResolveMode::Preview, &mut |_| Ok(()))
+}
+
+pub fn doctor_with_progress(
+    workspace: &Workspace,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(Vec<Check>, i32)> {
+    check_workspace(workspace, skills::ResolveMode::Preview, progress)
 }
 
 pub fn doctor_installed(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
     check_workspace(
         workspace,
         skills::ResolveMode::Installed(&workspace.selections),
+        &mut |_| Ok(()),
     )
 }
 
@@ -24,6 +32,7 @@ pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
     let (_, code) = check_workspace(
         workspace,
         skills::ResolveMode::Installed(&workspace.selections),
+        &mut |_| Ok(()),
     )?;
     Ok(code)
 }
@@ -31,7 +40,9 @@ pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
 fn check_workspace(
     workspace: &Workspace,
     mode: skills::ResolveMode<'_>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<(Vec<Check>, i32)> {
+    progress("Validate project configuration")?;
     let config = load(&workspace.config_root).map_err(|mut error| {
         error.code = 17;
         error
@@ -46,6 +57,7 @@ fn check_workspace(
             17,
         ));
     };
+    progress("Check repository and workspace state")?;
     checks.push(Check::new(
         "workspace.source",
         repository_source(&config)? == workspace.repository_source,
@@ -68,6 +80,7 @@ fn check_workspace(
             return Ok((checks, 17));
         }
     };
+    progress("Resolve profiles and skills")?;
     let available = super::available_config(&config);
     let resolved = if available.manifest.agents.is_empty() {
         skills::empty(&roots)
@@ -116,6 +129,7 @@ fn check_workspace(
         }
     }
     let exclude = exclude_path(target)?;
+    progress("Compare managed files and links")?;
     for link in &expected {
         let ok = link_valid(link)
             && validate_checkout_path(&link.target, &link.relative, target).is_ok()
@@ -174,6 +188,7 @@ fn check_workspace(
             "Git worktree uses the AgentCtl hook directory. Run agentctl update to restore it.",
         ));
     }
+    progress("Check native agent registrations")?;
     for agent in &config.manifest.agents {
         let native = if agent == "claude-code" {
             "claude"
@@ -210,6 +225,7 @@ fn check_workspace(
         true,
         "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
     ));
+    progress("Summarize findings")?;
     let code = if checks
         .iter()
         .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP"))

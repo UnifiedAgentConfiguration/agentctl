@@ -129,7 +129,9 @@ pub fn launch(
                 command.env(&var.key, var.string_value()?);
             }
         }
-        if config.manifest.project.specification.system == SpecSystem::Speckit {
+        if config.manifest.project.specification.enabled
+            && config.manifest.project.specification.system == SpecSystem::Speckit
+        {
             command.env(
                 "SPECIFY_INIT_DIR",
                 config.spec_dir.parent().unwrap_or(&config.root),

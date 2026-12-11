@@ -31,6 +31,10 @@ fn print_help() {
         "Create a project configuration template",
     );
     command(
+        "config [PROJECT_CONFIG_DIR] [--target DIR]",
+        "Edit project configuration and optionally apply it",
+    );
+    command(
         "setup [PROJECT_CONFIG_DIR] [--target DIR]",
         "Clone or bind and configure a code checkout",
     );
@@ -142,6 +146,7 @@ mod presentation;
 fn run(args: &Args) -> Result<i32> {
     match args.command[0].as_str() {
         "init" => commands::init::run(args),
+        "config" => commands::config::run(args),
         "setup" => commands::setup::run(args),
         "update" => commands::update::run(args),
         "upgrade" => commands::upgrade::run(args),

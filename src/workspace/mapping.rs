@@ -175,7 +175,9 @@ pub(super) fn project_roots(config: &Config, target: &Path) -> Result<Vec<PathBu
 
 pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &Path) -> Vec<Link> {
     let mut result = Vec::new();
-    if config.manifest.project.specification.system == SpecSystem::Openspec {
+    if config.manifest.project.specification.enabled
+        && config.manifest.project.specification.system == SpecSystem::Openspec
+    {
         for root in roots {
             result.push(Link::new(
                 config.spec_dir.clone(),
@@ -184,6 +186,26 @@ pub(super) fn specification_links(config: &Config, roots: &[PathBuf], target: &P
                 true,
                 false,
             ));
+        }
+    }
+    if let Some(documentation) = &config.manifest.project.documentation {
+        for document in [&documentation.arc42, &documentation.adr] {
+            if !document.enabled {
+                continue;
+            }
+            let source = config.root.join(&document.path);
+            if !source.is_dir() {
+                continue;
+            }
+            for root in roots {
+                result.push(Link::new(
+                    source.clone(),
+                    root.join(&document.path),
+                    target,
+                    true,
+                    false,
+                ));
+            }
         }
     }
     result

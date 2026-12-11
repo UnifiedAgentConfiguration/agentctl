@@ -4,7 +4,7 @@ use agentctl::AppError;
 use serde_json::{json, Value};
 
 pub(super) fn detail(args: &Args, message: impl AsRef<str>) {
-    if !args.json && !args.quiet {
+    if !args.json && !args.quiet && !agentctl::console::tui::active() {
         format::info(message);
     }
 }
@@ -26,7 +26,7 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
         return;
     }
     match command {
-        "init" | "setup" | "update" | "workspace cleanup" => changes(command, &data),
+        "init" | "config" | "setup" | "update" | "workspace cleanup" => changes(command, &data),
         "doctor" => doctor(&data),
         "workspace info" => workspace(&data),
         "workspace list" => workspace_list(&data),
@@ -40,6 +40,7 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
 fn changes(command: &str, data: &Value) {
     let title = match (command, data["dryRun"].as_bool()) {
         ("init", _) => "Private project initialized",
+        ("config", _) => "Project configuration saved",
         ("setup", Some(true)) => "Workspace setup preview",
         ("update", Some(true)) => "Workspace update preview",
         ("update", _) => "Workspace update complete",
@@ -58,9 +59,7 @@ fn changes(command: &str, data: &Value) {
     }
     for change in changes {
         let value = change.as_str().unwrap_or("");
-        if value.starts_with("Would ") {
-            format::warning(value);
-        } else if value.starts_with("Skipped ") {
+        if value.starts_with("Would ") || value.starts_with("Skipped ") {
             format::warning(value);
         } else if let Some(next) = value.strip_prefix("Next: ") {
             println!();

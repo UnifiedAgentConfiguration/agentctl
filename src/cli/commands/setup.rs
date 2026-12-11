@@ -92,14 +92,39 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     if !dry_run && !args.json && console::is_interactive() {
         changes.extend(agentctl::profiles::configure(&config)?);
     }
+    let mut progress = if !args.json && !args.quiet {
+        console::tui::Progress::start(
+            "SETUP",
+            &config.manifest.id,
+            if dry_run {
+                &[
+                    "Preview managed files",
+                    "Preview marketplaces and plugins",
+                    "Summarize preview",
+                ]
+            } else {
+                &[
+                    "Reconcile managed files",
+                    "Prepare agent homes and marketplaces",
+                    "Verify workspace",
+                ]
+            },
+        )?
+    } else {
+        None
+    };
     let (new, link_changes) = workspace::setup(&old, &target, dry_run)?;
     changes.extend(link_changes);
+    if let Some(view) = &mut progress {
+        view.note(format!("{} managed changes", changes.len()))?;
+        view.advance()?;
+    }
     if dry_run {
         for entry in config
             .manifest
             .marketplaces
             .iter()
-            .filter(|entry| entry.plugins)
+            .filter(|entry| entry.plugin_enabled())
         {
             changes.push(format!(
                 "Would register or verify native Marketplace source '{}' for {}",
@@ -124,12 +149,20 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 plugin.id
             ));
         }
+        if let Some(view) = &mut progress {
+            view.note(format!("{} planned changes", changes.len()))?;
+            view.advance()?;
+        }
     } else {
         detail(
             args,
             "Preparing isolated agent homes, marketplaces, and configured plugins",
         );
         changes.extend(runtime::prepare_workspace(&new, &config, false)?);
+        if let Some(view) = &mut progress {
+            view.note("Agent homes and marketplaces prepared")?;
+            view.advance()?;
+        }
         let (checks, code) = workspace::doctor_installed(&new)?;
         if code != 0 {
             return Err(err(code, format!("Setup completed with diagnostic failures: {}. Run 'agentctl doctor' for details, then 'agentctl update' to retry managed repairs.",
@@ -139,7 +172,14 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             args,
             format!("Validated {} diagnostic checks", checks.len()),
         );
+        if let Some(view) = &mut progress {
+            view.note(format!("{} diagnostic checks passed", checks.len()))?;
+        }
     }
+    if let Some(view) = &mut progress {
+        view.complete()?;
+    }
+    drop(progress);
     emit(
         args,
         "setup",

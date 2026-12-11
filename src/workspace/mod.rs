@@ -5,10 +5,11 @@ mod skills;
 mod state;
 
 pub(crate) use diagnostics::check_installed;
-pub use diagnostics::{doctor, doctor_installed};
+pub use diagnostics::{doctor, doctor_installed, doctor_with_progress};
 pub use mapping::setup;
 pub use state::{
-    cleanup, discover, get, id, init, list, path_status, preview, state_dir, Link, Workspace,
+    cleanup, cleanup_with_progress, discover, get, id, init, list, path_status, preview, state_dir,
+    Link, Workspace,
 };
 
 fn available_config(config: &crate::config::Config) -> crate::config::Config {

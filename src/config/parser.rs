@@ -3,10 +3,270 @@ use super::source::{canonical, git_source, private_path, safe_relative};
 use super::types::*;
 use super::version::valid_constraint;
 use crate::{err, ErrorContext, Result};
+use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+
+fn yaml_key(value: &str) -> Value {
+    Value::String(value.into())
+}
+
+/// Accept the current public project.yaml layout and older manifests while the
+/// runtime continues to use one internal representation.
+pub fn normalize_manifest(mut value: Value) -> Value {
+    let Some(root) = value.as_mapping_mut() else {
+        return value;
+    };
+    if let Some(agents) = root
+        .get_mut(yaml_key("agents"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for agent in agents {
+            if let Some(id) = agent
+                .as_mapping()
+                .and_then(|m| m.get(yaml_key("id")))
+                .cloned()
+            {
+                *agent = id;
+            }
+        }
+    }
+    if let Some(markets) = root
+        .get_mut(yaml_key("marketplaces"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for market in markets {
+            let Some(map) = market.as_mapping_mut() else {
+                continue;
+            };
+            let Some(artifacts) = map.get_mut(yaml_key("artefacts")) else {
+                continue;
+            };
+            let Some(items) = artifacts.as_sequence() else {
+                continue;
+            };
+            if items.iter().any(Value::is_mapping) {
+                let mut selected = ["agents", "plugins", "mcp", "skills"]
+                    .into_iter()
+                    .map(yaml_key)
+                    .collect::<Vec<_>>();
+                for item in items {
+                    if let Some(fields) = item.as_mapping() {
+                        for (name, enabled) in fields {
+                            if enabled.as_bool() == Some(false) {
+                                selected.retain(|v| v != name);
+                            }
+                        }
+                    }
+                }
+                *artifacts = Value::Sequence(selected);
+            }
+        }
+    }
+    let environment = root.remove(yaml_key("environmentVariables"));
+    let plugins = root.remove(yaml_key("plugins"));
+    let specification = root.remove(yaml_key("specification"));
+    let Some(project) = root
+        .get_mut(yaml_key("project"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return value;
+    };
+    if let Some(environment) = environment {
+        project.insert(yaml_key("environmentVariables"), environment);
+    }
+    if let Some(plugins) = plugins {
+        project.insert(yaml_key("plugins"), plugins);
+    }
+    if let Some(specification) = specification {
+        if let Some(items) = specification.as_sequence() {
+            let mut documentation = Mapping::new();
+            let mut spec = Mapping::new();
+            let mut framework = "openspec".to_owned();
+            let mut spec_enabled = true;
+            for item in items {
+                let Some(fields) = item.as_mapping() else {
+                    continue;
+                };
+                for (field, name, default_path) in [
+                    ("arc42", "arc42", "docs/arc42"),
+                    ("adrs", "adr", "docs/adrs"),
+                ] {
+                    if let Some(enabled) = fields.get(yaml_key(field)).and_then(Value::as_bool) {
+                        let mut document = Mapping::new();
+                        document.insert(yaml_key("enabled"), Value::Bool(enabled));
+                        document.insert(
+                            yaml_key("path"),
+                            fields
+                                .get(yaml_key("path"))
+                                .cloned()
+                                .unwrap_or_else(|| yaml_key(default_path)),
+                        );
+                        documentation.insert(yaml_key(name), Value::Mapping(document));
+                    }
+                }
+                if let Some(enabled) = fields.get(yaml_key("spec-driven")).and_then(Value::as_bool)
+                {
+                    spec_enabled = enabled;
+                    framework = fields
+                        .get(yaml_key("framework"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("openspec")
+                        .to_owned();
+                }
+            }
+            spec.insert(yaml_key("enabled"), Value::Bool(spec_enabled));
+            spec.insert(yaml_key("type"), yaml_key(&framework));
+            spec.insert(
+                yaml_key("path"),
+                yaml_key(if framework == "speckit" {
+                    ".specify"
+                } else {
+                    "openspec"
+                }),
+            );
+            project.insert(yaml_key("specification"), Value::Mapping(spec));
+            if !documentation.is_empty() {
+                project.insert(yaml_key("documentation"), Value::Mapping(documentation));
+            }
+        }
+    }
+    value
+}
+
+pub fn public_manifest(value: Value) -> Value {
+    let mut value = normalize_manifest(value);
+    let Some(root) = value.as_mapping_mut() else {
+        return value;
+    };
+    if let Some(agents) = root
+        .get_mut(yaml_key("agents"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for agent in agents {
+            let mut item = Mapping::new();
+            item.insert(yaml_key("id"), agent.clone());
+            *agent = Value::Mapping(item);
+        }
+    }
+    if let Some(markets) = root
+        .get_mut(yaml_key("marketplaces"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for market in markets {
+            let Some(map) = market.as_mapping_mut() else {
+                continue;
+            };
+            let legacy_plugins = map
+                .remove(yaml_key("plugins"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if let Some(items) = map.get_mut(yaml_key("artefacts")) {
+                let mut selected = items.as_sequence().cloned().unwrap_or_default();
+                if !legacy_plugins {
+                    selected.retain(|kind| kind != &yaml_key("plugins"));
+                }
+                let mut entries = Vec::new();
+                for kind in ["agents", "plugins", "mcp", "skills"] {
+                    let mut item = Mapping::new();
+                    item.insert(
+                        yaml_key(kind),
+                        Value::Bool(selected.contains(&yaml_key(kind))),
+                    );
+                    entries.push(Value::Mapping(item));
+                }
+                *items = Value::Sequence(entries);
+            }
+        }
+    }
+    let Some(project) = root
+        .get_mut(yaml_key("project"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return value;
+    };
+    let environment = project.remove(yaml_key("environmentVariables"));
+    let plugins = project.remove(yaml_key("plugins"));
+    project
+        .entry(yaml_key("profiles"))
+        .or_insert(Value::Sequence(Vec::new()));
+    let documentation = project.remove(yaml_key("documentation"));
+    let specification = project.remove(yaml_key("specification"));
+    let mut sections = Vec::new();
+    for (name, field, default_path) in [
+        ("arc42", "arc42", "docs/arc42"),
+        ("adrs", "adr", "docs/adrs"),
+    ] {
+        let document = documentation.as_ref().and_then(|d| d.get(field));
+        let mut item = Mapping::new();
+        item.insert(
+            yaml_key(name),
+            document
+                .and_then(|d| d.get("enabled"))
+                .cloned()
+                .unwrap_or(Value::Bool(true)),
+        );
+        item.insert(
+            yaml_key("path"),
+            document
+                .and_then(|d| d.get("path"))
+                .cloned()
+                .unwrap_or_else(|| yaml_key(default_path)),
+        );
+        sections.push(Value::Mapping(item));
+    }
+    let mut item = Mapping::new();
+    item.insert(
+        yaml_key("spec-driven"),
+        specification
+            .as_ref()
+            .and_then(|s| s.get("enabled"))
+            .cloned()
+            .unwrap_or(Value::Bool(true)),
+    );
+    item.insert(
+        yaml_key("framework"),
+        specification
+            .as_ref()
+            .and_then(|s| s.get("type"))
+            .cloned()
+            .unwrap_or_else(|| yaml_key("openspec")),
+    );
+    sections.push(Value::Mapping(item));
+    root.insert(
+        yaml_key("environmentVariables"),
+        environment.unwrap_or_else(|| Value::Sequence(Vec::new())),
+    );
+    root.insert(yaml_key("specification"), Value::Sequence(sections));
+    root.insert(
+        yaml_key("plugins"),
+        plugins.unwrap_or_else(|| Value::Sequence(Vec::new())),
+    );
+    let mut previous = std::mem::take(root);
+    let mut ordered = Mapping::new();
+    for field in [
+        "kind",
+        "apiVersion",
+        "id",
+        "name",
+        "version",
+        "agents",
+        "environmentVariables",
+        "specification",
+        "marketplaces",
+        "plugins",
+        "project",
+    ] {
+        if let Some(value) = previous.remove(yaml_key(field)) {
+            ordered.insert(yaml_key(field), value);
+        }
+    }
+    ordered.extend(previous);
+    *root = ordered;
+    value
+}
 
 fn validate_vars(vars: &[EnvVar], location: &str, source: &ConfigSource<'_>) -> Result<()> {
     let mut keys = BTreeSet::new();
@@ -143,6 +403,30 @@ fn validate_skills(
 ) -> Result<()> {
     for (index, skill) in skills.iter().enumerate() {
         let field = format!("{prefix}.skills[{index}]");
+        if skill.source_type == MarketplaceType::Local && skill.reference.is_some() {
+            return Err(source.issue(
+                &format!("{field}.ref"),
+                skill.reference.as_deref().unwrap_or(""),
+                "no ref for a local skill",
+                "Local skills cannot set ref",
+                "Remove ref or use a Git source.",
+            ));
+        }
+        if skill.reference.as_deref().is_some_and(str::is_empty)
+            || (skill.reference.is_some()
+                && git_source(&skill.source)
+                    .ok()
+                    .and_then(|v| v.reference)
+                    .is_some())
+        {
+            return Err(source.issue(
+                &format!("{field}.ref"),
+                skill.reference.as_deref().unwrap_or(""),
+                "one nonempty ref in source or ref",
+                "Skill ref is empty or duplicated",
+                "Keep one Git ref in either source or ref.",
+            ));
+        }
         if !valid_identifier(&skill.name) {
             return Err(source.issue(
                 &format!("{field}.name"),
@@ -169,6 +453,35 @@ fn validate_skills(
                 "a source matching its type",
                 "Invalid skill source.",
                 "Use owner/repo for github, a Git URL for remote, or a directory path for local.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_profiles(
+    profiles: &[ProfileDeclaration],
+    field: &str,
+    source: &ConfigSource<'_>,
+) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for (index, profile) in profiles.iter().enumerate() {
+        let Some((id, market)) = profile.id.split_once('@') else {
+            return Err(source.issue(
+                &format!("{field}[{index}].id"),
+                &profile.id,
+                "profile@marketplace",
+                "Invalid profile selector",
+                "Use the profile ID and Marketplace name.",
+            ));
+        };
+        if !valid_identifier(id) || !valid_identifier(market) || !seen.insert(&profile.id) {
+            return Err(source.issue(
+                &format!("{field}[{index}].id"),
+                &profile.id,
+                "a unique profile@marketplace selector",
+                "Invalid or duplicate profile selector",
+                "Correct or remove the profile entry.",
             ));
         }
     }
@@ -204,9 +517,34 @@ pub fn load(root: &Path) -> Result<Config> {
                 )),
             })
     })?;
-    let text = String::from_utf8_lossy(&bytes);
+    parse_bytes(root, &bytes)
+}
+
+pub fn validate_text(root: &Path, text: &str) -> Result<Config> {
+    let root = canonical(root)?;
+    parse_bytes(root, text.as_bytes())
+}
+
+fn parse_bytes(root: std::path::PathBuf, bytes: &[u8]) -> Result<Config> {
+    let path = root.join("project.yaml");
+    let text = String::from_utf8_lossy(bytes);
     let diagnostic = ConfigSource::new(&path, &text);
-    let manifest: Manifest = serde_yaml::from_slice(&bytes).map_err(|e| diagnostic.syntax(e))?;
+    let direct = serde_yaml::from_slice::<Manifest>(bytes);
+    let raw: Value = serde_yaml::from_slice(bytes).map_err(|e| {
+        diagnostic.syntax(serde_yaml::from_slice::<Manifest>(bytes).err().unwrap_or(e))
+    })?;
+    let public_layout = raw.get("specification").is_some()
+        || raw.get("environmentVariables").is_some()
+        || raw.get("plugins").is_some()
+        || raw
+            .get("agents")
+            .and_then(Value::as_sequence)
+            .is_some_and(|agents| agents.iter().any(Value::is_mapping));
+    let manifest: Manifest = if public_layout {
+        serde_yaml::from_value(normalize_manifest(raw)).map_err(|e| diagnostic.syntax(e))?
+    } else {
+        direct.map_err(|e| diagnostic.syntax(e))?
+    };
     if manifest.kind != "project" {
         return Err(diagnostic.issue(
             "kind",
@@ -241,6 +579,15 @@ pub fn load(root: &Path) -> Result<Config> {
             "a nonempty project name",
             "project.yaml requires a nonempty name",
             "Fill in name in project.yaml.",
+        ));
+    }
+    if manifest.version.starts_with('^') || !valid_constraint(&manifest.version) {
+        return Err(diagnostic.issue(
+            "version",
+            &manifest.version,
+            "an exact SemVer value",
+            "Invalid project version",
+            "Use a value such as 0.1.0.",
         ));
     }
     let repository = &manifest.project.repository;
@@ -326,6 +673,25 @@ pub fn load(root: &Path) -> Result<Config> {
     let mut marketplace_sources = BTreeSet::new();
     for (index, entry) in manifest.marketplaces.iter().enumerate() {
         let prefix = format!("marketplaces[{index}]");
+        if entry.artefacts.is_empty() {
+            return Err(diagnostic.issue(
+                &format!("{prefix}.artefacts"),
+                "[]",
+                "at least one artifact kind",
+                "Marketplace artifact selection is empty",
+                "Select agents, plugins, mcp, or skills.",
+            ));
+        }
+        let mut artefacts = BTreeSet::new();
+        if entry.artefacts.iter().any(|kind| !artefacts.insert(kind)) {
+            return Err(diagnostic.issue(
+                &format!("{prefix}.artefacts"),
+                "duplicate",
+                "unique artifact kinds",
+                "Marketplace artifact kind is duplicated",
+                "Select each kind at most once.",
+            ));
+        }
         if !entry.plugins && !entry.agentctl {
             return Err(diagnostic.issue(
                 &format!("{prefix}.plugins"),
@@ -481,6 +847,7 @@ pub fn load(root: &Path) -> Result<Config> {
         &diagnostic,
     )?;
     validate_skills(&manifest.project.skills, "project", &diagnostic)?;
+    validate_profiles(&manifest.project.profiles, "project.profiles", &diagnostic)?;
     let mut project_paths = BTreeSet::new();
     for (index, project_path) in manifest.project.paths.iter().enumerate() {
         let prefix = format!("project.paths[{index}]");
@@ -520,6 +887,11 @@ pub fn load(root: &Path) -> Result<Config> {
             &diagnostic,
         )?;
         validate_skills(&project_path.skills, &prefix, &diagnostic)?;
+        validate_profiles(
+            &project_path.profiles,
+            &format!("{prefix}.profiles"),
+            &diagnostic,
+        )?;
     }
     let spec_path = &manifest.project.specification.path;
     let relative_spec = safe_relative(spec_path, "specification.path").map_err(|error| {
@@ -549,16 +921,55 @@ pub fn load(root: &Path) -> Result<Config> {
             "Set path: .specify and create that directory.",
         ));
     }
-    let spec_dir = private_path(&root, spec_path, true).map_err(|error| {
-        diagnostic.issue(
-            "project.specification.path",
-            spec_path.as_str(),
-            "an existing private specification directory",
-            error.message,
-            "Create the directory inside the private project or correct specification.path.",
-        )
-    })?;
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let spec_dir = if manifest.project.specification.enabled {
+        private_path(&root, spec_path, true).map_err(|error| {
+            diagnostic.issue(
+                "project.specification.path",
+                spec_path.as_str(),
+                "an existing private specification directory",
+                error.message,
+                "Create the directory inside the private project or correct specification.path.",
+            )
+        })?
+    } else {
+        root.join(spec_path)
+    };
+    if let Some(documentation) = &manifest.project.documentation {
+        for (name, entry) in [("arc42", &documentation.arc42), ("adr", &documentation.adr)] {
+            let relative =
+                safe_relative(&entry.path, &format!("project.documentation.{name}.path")).map_err(
+                    |error| {
+                        diagnostic.issue(
+                            &format!("project.documentation.{name}.path"),
+                            &entry.path,
+                            "a private-root-relative directory",
+                            error.message,
+                            "Choose a directory below the project configuration root.",
+                        )
+                    },
+                )?;
+            if relative.as_os_str().is_empty() {
+                return Err(diagnostic.issue(
+                    &format!("project.documentation.{name}.path"),
+                    &entry.path,
+                    "a nonempty directory path",
+                    "Documentation path is empty",
+                    "Choose a directory.",
+                ));
+            }
+            let candidate = root.join(&relative);
+            if candidate.exists() && !canonical(&candidate)?.starts_with(&root) {
+                return Err(diagnostic.issue(
+                    &format!("project.documentation.{name}.path"),
+                    &entry.path,
+                    "a directory inside the private project",
+                    "Documentation path escapes the private project",
+                    "Choose a directory below the project configuration root.",
+                ));
+            }
+        }
+    }
+    let digest = format!("{:x}", Sha256::digest(bytes));
     Ok(Config {
         root,
         manifest,

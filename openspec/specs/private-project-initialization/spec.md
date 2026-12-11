@@ -24,12 +24,12 @@ AgentCtl SHALL create a `project.yaml` in the selected project configuration dir
 
 ### Requirement: Fill known fields and prepare unknown fields
 
-In an interactive terminal, `init` SHALL ask for project ID, name, repository type (`github`, `remote`, or `local`), optional repository source, agents, specification system, and optional repository-relative project paths. Enter SHALL accept a shown default. Optional native Marketplaces, project-wide plugins, root skills, and path skills SHALL be documented as commented examples for later editing. The template SHALL NOT suggest path plugins. A repository omitted at `init` time SHALL have an empty `project.repository.source` and SHALL be required by `setup`.
+In an interactive terminal, `init` SHALL start with a project-details overview and ask for project ID, name, repository type (`github`, `remote`, or `local`), repository source, agents, and specification system. Marketplace and project-path editing belong to `agentctl config` after initialization. Enter SHALL accept a shown default. Optional native Marketplaces, project-wide plugins, root skills, and path skills SHALL be documented as commented examples for later editing. The template SHALL NOT suggest path plugins. Noninteractive init MAY leave `project.repository.source` empty and require config before setup.
 
-#### Scenario: Interactive monorepo initialization
+#### Scenario: Interactive project initialization
 
-- **WHEN** the user supplies `frontend, backend` as project paths and selects OpenSpec
-- **THEN** the manifest contains those relative `project.paths` entries and selects `specification.type: openspec` with `path: openspec`
+- **WHEN** the user selects OpenSpec during init
+- **THEN** the manifest selects `specification.type: openspec` with `path: openspec` and initializes empty project paths for later editing in config
 
 #### Scenario: Noninteractive initialization
 

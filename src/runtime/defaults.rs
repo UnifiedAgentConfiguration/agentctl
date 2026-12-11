@@ -159,12 +159,11 @@ pub(super) fn sync_defaults(
     } else {
         BTreeSet::new()
     };
-    for entry in config
-        .manifest
-        .marketplaces
-        .iter()
-        .filter(|entry| entry.agentctl && applies(&entry.agents, agent))
-    {
+    for entry in config.manifest.marketplaces.iter().filter(|entry| {
+        entry.agentctl
+            && entry.artefacts.contains(&crate::config::Artefact::Agents)
+            && applies(&entry.agents, agent)
+    }) {
         let staging = if entry.source_type == MarketplaceType::Local {
             None
         } else {

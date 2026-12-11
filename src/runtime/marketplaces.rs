@@ -24,7 +24,7 @@ pub(super) fn marketplaces<'a>(config: &'a Config, agent: &str) -> Vec<&'a Marke
         .manifest
         .marketplaces
         .iter()
-        .filter(|entry| entry.plugins)
+        .filter(|entry| entry.plugin_enabled())
         .filter(|m| applies(&m.agents, agent))
         .collect()
 }

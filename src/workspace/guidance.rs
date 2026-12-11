@@ -119,6 +119,36 @@ fn guidance(config: &Config, selection: &Selection, resolved: &Resolved) -> Stri
     table
 }
 
+fn documentation_guidance(config: &Config) -> String {
+    let Some(documentation) = &config.manifest.project.documentation else {
+        return String::new();
+    };
+    if !documentation.arc42.enabled && !documentation.adr.enabled {
+        return String::new();
+    }
+    let mut text = String::from("## Architecture and specification sources\n\nBefore changing behavior or architecture, consult the relevant sources:\n\n");
+    if documentation.adr.enabled {
+        text.push_str(&format!(
+            "- ADRs: `{}` (decisions and their rationale).\n",
+            documentation.adr.path
+        ));
+    }
+    if documentation.arc42.enabled {
+        text.push_str(&format!(
+            "- Arc42: `{}` (architecture overview and constraints).\n",
+            documentation.arc42.path
+        ));
+    }
+    if config.manifest.project.specification.enabled {
+        text.push_str(&format!(
+            "- Specifications: `{}` (required behavior and workflows).\n",
+            config.manifest.project.specification.path
+        ));
+    }
+    text.push_str("\nWhen these sources conflict, follow ADRs first, then Arc42, then specifications. Surface unresolved conflicts before making a change.\n\n");
+    text
+}
+
 pub(super) fn plan(
     config: &Config,
     roots: &[PathBuf],
@@ -170,6 +200,9 @@ pub(super) fn plan(
                     instructions.push(b'\n');
                 }
                 instructions.push(b'\n');
+            }
+            if selection.path == "." {
+                instructions.extend(documentation_guidance(config).into_bytes());
             }
             instructions.extend(guidance(config, selection, resolved).into_bytes());
             artifacts.insert(root.join("AGENTS.md"), instructions);

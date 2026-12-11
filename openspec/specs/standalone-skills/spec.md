@@ -10,7 +10,7 @@ Install explicitly selected skills from independent sources into the agent direc
 
 ### Requirement: Resolve direct skill declarations
 
-Each `project.skills` and `project.paths[].skills` entry SHALL declare `type`, `source`, and `name`. Type `github` SHALL use a public `owner/repo` source resolved over HTTPS. Type `remote` SHALL use a Git URL. Type `local` SHALL use an absolute directory or a directory relative to `project.yaml`. Git sources SHALL resolve to a recorded commit, using the default branch unless the source specifies a ref. AgentCtl SHALL use its own resolver.
+Each `project.skills` and `project.paths[].skills` entry SHALL declare `type`, `source`, and `name`. Type `github` SHALL use a public `owner/repo` source resolved over HTTPS. Type `remote` SHALL use a Git URL. Type `local` SHALL use an absolute directory or a directory relative to `project.yaml`. Git sources SHALL resolve to a recorded commit, using the default branch unless the source or a separate `ref` field specifies a revision. The two ref forms SHALL NOT be combined. Local skills SHALL NOT declare `ref`. AgentCtl SHALL use its own resolver.
 
 AgentCtl SHALL search the source recursively for a `SKILL.md` whose frontmatter `name` matches the declaration and whose description is nonempty. If several files match, it SHALL report all candidate paths. If none match, it SHALL identify the declaration and source. AgentCtl SHALL read source files without modifying them.
 

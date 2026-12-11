@@ -8,9 +8,13 @@ Define the `project.yaml` contract. The private repository contains portable rel
 
 ## Requirements
 
-### Requirement: Parse the current project shape
+### Requirement: Parse and emit the current project shape
 
-AgentCtl SHALL accept `kind: project`, `apiVersion: uac@v1.0.0`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, project-wide `plugins`, `skills`, and optional `paths`. Each path MAY add `environmentVariables` and `skills`. Unknown fields and invalid values SHALL be rejected with a correction.
+AgentCtl SHALL emit `kind: project`, `apiVersion: uac@v1.0.0`, `id`, `name`, and an exact `version` (default `0.1.0`). `agents` SHALL contain objects with an `id` of `codex` or `claude-code`. Top-level `environmentVariables` SHALL hold scalar key/value entries. Top-level `specification` SHALL contain Arc42 (`arc42` and `path`), ADRs (`adrs` and `path`), and spec-driven (`spec-driven` and `framework`) entries. Their defaults are enabled, `docs/arc42`, `docs/adrs`, enabled, and `openspec`. Top-level `marketplaces` and `plugins` SHALL hold source and native plugin declarations. `project` SHALL contain `repository`, optional root `profiles` and `skills`, and optional `paths`; each path MAY contain `profiles` and `skills`.
+
+The runtime MAY normalize this public structure internally. Existing manifests with string agents or `project.environmentVariables`, `project.specification`, `project.documentation`, and `project.plugins` SHALL remain readable. The config editor SHALL save the current public structure.
+
+Enabled Arc42 and ADR directories SHALL be linked to each configured checkout project root. Enabling either SHALL add a root AGENTS.md rule identifying available ADR, Arc42, and specification locations and resolving conflicts in the order ADRs > Arc42 > specifications.
 
 #### Scenario: Root project
 
@@ -24,7 +28,7 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: uac@v1.0.0`, nonempty `id` a
 
 #### Scenario: Project-wide plugin
 
-- **WHEN** `project.plugins` declares `spring-boot@team-catalog`
+- **WHEN** `plugins` declares `spring-boot@team-catalog`
 - **THEN** setup installs it once in the managed agent home shared by all starts in that repository
 
 ### Requirement: Accept explicit Git and marketplace sources
@@ -38,9 +42,11 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: uac@v1.0.0`, nonempty `id` a
 
 ### Requirement: Validate scopes, variables, and plugin references
 
-Each Marketplace MAY set `agentctl: true` to opt in to profile metadata under the repository root's `.agentctl/` directory. The default is false. `plugins: false` disables plugin registration, which is enabled by default. These flags are valid for local, GitHub, and remote sources; at least one capability MUST remain enabled. Organization-wide settings use a Marketplace with `agentctl: true` and forced profiles. The top-level `organization` field is not part of this manifest.
+Each Marketplace MAY set `agentctl: true` to opt in to profile metadata. `artefacts` SHALL be a list of one-key boolean objects for `agents`, `plugins`, `mcp`, and `skills`. Omitted kinds default to enabled. The `plugins` kind gates native plugin marketplace registration. The legacy `plugins: false` flag remains readable. Artifact kinds other than plugins classify available catalog material.
 
-Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Each skill SHALL specify `type: github|remote|local`, a matching `source`, and the skill frontmatter `name`. A local skill source SHALL be absolute or relative to `project.yaml`. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory.
+Project and path `profiles` SHALL contain `id: profile@marketplace-name` entries. The Marketplace name identifies a declared Marketplace; profile selection at root is global, while selection under a path is local to that path. Hook selections MAY remain in the private selection file.
+
+Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Each skill SHALL specify `type: github|remote|local`, a matching `source`, and the skill frontmatter `name`. Git skills MAY set a separate `ref` if `source` does not already contain one; local skills SHALL NOT set `ref`. A local skill source SHALL be absolute or relative to `project.yaml`. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory.
 
 #### Scenario: Plugin names an absent native marketplace
 
@@ -59,48 +65,84 @@ The following is a representative manifest. `git@https://...` is intentionally e
 ```yaml
 kind: project
 apiVersion: uac@v1.0.0
-id: config-project
-name: Config Project
-agents: [codex, claude-code]
+id: project-example
+name: Project Example
+version: 1.0.0
+
+agents:
+  - id: codex
+  - id: claude-code
+
+environmentVariables:
+  - key: DISABLE_TELEMETRY
+    value: 1
+  - key: DISABLE_ERROR_REPORTING
+    value: 1
+  - key: CLAUDE_CODE_ENABLE_TELEMETRY
+    value: 0
+  - key: CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY
+    value: 1
+  - key: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
+    value: 1
+
+specification:
+  - arc42: true
+    path: docs/arc42
+  - adrs: true
+    path: docs/adrs
+  - spec-driven: true
+    framework: openspec
+
 marketplaces:
-  - type: local
-    source: ../uac-marketplace
-    agentctl: true
-    plugins: false
   - type: github
-    source: engineering/marketplace
-    ref: v1.4.0
-  - type: remote
-    source: git@domain.tld:example/repo
-    ref: v2.0.0
+    source: UnifiedAgentConfiguration/marketplace-dummy
+    artefacts:
+      - agents: false
+      - plugins: false
+      - mcp: false
+    agentctl: true
+  - type: github
+    source: DietrichGebert/ponytail
+    ref: v5.3.3
+  - type: github
+    source: GoogleChrome/modern-web-guidance
+
+plugins:
+  - id: ponytail@ponytail
+  - id: modern-web-guidance@googlechrome
+
 project:
   repository:
-    type: remote
-    source: git@github.com:UnifiedAgentConfiguration/project-example.git
-  environmentVariables:
-    - key: DISABLE_TELEMETRY
-      value: 1
-  specification:
-    path: openspec
-    type: openspec
-  plugins:
-    - id: spring-boot@github-marketplace
-      version: "^2.1.0"
-    - id: frontend-react@organization-marketplace
-      version: "^1.4.0"
+    type: github
+    source: UnifiedAgentConfiguration/project-dummy
+  profiles:
+    - id: base@marketplace-dummy
   skills:
+    - type: github
+      source: wshobson/agents
+      name: architecture-patterns
+    - type: remote
+      source: https://github.com/github/awesome-copilot
+      name: git-commit
     - type: local
       source: ./skills
-      name: domain-context
+      name: hello-world
   paths:
     - path: frontend
-      environmentVariables:
-        - key: SOME_PLUGIN_ENV_VARIABLE
-          value: VALUE
+      profiles:
+        - id: react@marketplace-dummy
       skills:
         - type: github
-          source: owner/skills
-          name: frontend-workflow
-    - path: backend
+          source: wshobson/agents
+          name: tailwind-design-system
+        - type: remote
+          source: https://github.com/wshobson/agents
+          name: modern-javascript-patterns
     - path: playwright
+      profiles:
+        - id: playwright@marketplace-dummy
+      skills:
+        - type: github
+          source: openai/skills
+          name: playwright
 ```

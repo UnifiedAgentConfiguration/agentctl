@@ -3,6 +3,7 @@ pub mod console;
 pub mod profiles;
 pub mod project;
 pub mod runtime;
+pub mod ui;
 pub mod workspace;
 
 use serde::Serialize;

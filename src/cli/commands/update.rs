@@ -47,6 +47,29 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         Some(path) => path,
         None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
     };
+    let mut progress = if !args.json && !args.quiet {
+        console::tui::Progress::start(
+            "UPDATE",
+            &config.manifest.id,
+            if dry_run {
+                &[
+                    "Validate target directory",
+                    "Preview managed files",
+                    "Preview marketplaces and plugins",
+                    "Summarize preview",
+                ]
+            } else {
+                &[
+                    "Prepare target directory",
+                    "Reconcile managed files",
+                    "Refresh agent homes and marketplaces",
+                    "Verify workspace",
+                ]
+            },
+        )?
+    } else {
+        None
+    };
     let (target, mut changes) = if dry_run {
         if !target.exists() {
             return Err(err(11, "Update dry run requires an existing checkout."));
@@ -55,6 +78,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     } else {
         project::checkout::ensure_checkout(&target, &config::repository_source(&config)?)?
     };
+    if let Some(view) = &mut progress {
+        view.note(format!("Target: {}", target.display()))?;
+        view.advance()?;
+    }
     detail(
         args,
         format!(
@@ -66,12 +93,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let current = workspace::preview(&config.root)?;
     let (updated, copy_changes) = workspace::setup(&current, &target, dry_run)?;
     changes.extend(copy_changes);
+    if let Some(view) = &mut progress {
+        view.note(format!("{} managed changes", changes.len()))?;
+        view.advance()?;
+    }
     if dry_run {
         for marketplace in config
             .manifest
             .marketplaces
             .iter()
-            .filter(|entry| entry.plugins)
+            .filter(|entry| entry.plugin_enabled())
         {
             changes.push(format!(
                 "Would reconcile native Marketplace source '{}' for {} (refresh unpinned Git registrations)",
@@ -96,8 +127,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 plugin.id
             ));
         }
+        if let Some(view) = &mut progress {
+            view.note(format!("{} planned changes", changes.len()))?;
+            view.advance()?;
+        }
     } else {
         changes.extend(runtime::prepare_workspace(&updated, &config, true)?);
+        if let Some(view) = &mut progress {
+            view.note("Agent homes and marketplaces refreshed")?;
+            view.advance()?;
+        }
         let (checks, code) = workspace::doctor_installed(&updated)?;
         if code != 0 {
             return Err(err(code, format!("Update completed with diagnostic failures: {}. Run 'agentctl doctor' for details.",
@@ -107,7 +146,14 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             args,
             format!("Validated {} diagnostic checks", checks.len()),
         );
+        if let Some(view) = &mut progress {
+            view.note(format!("{} diagnostic checks passed", checks.len()))?;
+        }
     }
+    if let Some(view) = &mut progress {
+        view.complete()?;
+    }
+    drop(progress);
     emit(
         args,
         "update",

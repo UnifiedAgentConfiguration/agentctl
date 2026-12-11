@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{workspace_selector, workspace_shell};
+use super::{update, workspace_selector, workspace_shell};
 
 fn shell_arg(args: &Args, start: usize) -> Result<(Vec<&str>, workspace_shell::Shell)> {
     let tail = &args.command[start..];
@@ -39,12 +39,41 @@ fn load(args: &Args) -> Result<i32> {
         }
         None => &entries[workspace_selector::pick(&entries)?],
     };
-    let config = config::load(&selected.config_root)?;
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
-    print!(
-        "{}",
-        workspace_shell::load(shell, selected, &config, checkout)?
-    );
+    let mut progress = console::tui::Progress::start(
+        "WORKSPACE LOAD",
+        &selected.project_id,
+        &[
+            "Refresh target from project configuration",
+            "Prepare shell environment",
+        ],
+    )?;
+    let update_args = Args {
+        json: false,
+        quiet: true,
+        command: vec![
+            "update".into(),
+            selected.config_root.display().to_string(),
+            "--target".into(),
+            checkout.display().to_string(),
+        ],
+    };
+    update::run(&update_args)?;
+    if let Some(view) = &mut progress {
+        view.note("Target updated and rules applied")?;
+        view.advance()?;
+    }
+    let config = config::load(&selected.config_root)?;
+    let refreshed = workspace::get(&selected.config_root)?
+        .ok_or_else(|| err(10, "Workspace registration disappeared during update"))?;
+    let shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
+    if let Some(view) = &mut progress {
+        view.note("Shell environment prepared")?;
+        view.complete()?;
+    }
+    drop(progress);
+    print!("{shell_code}");
+    eprintln!("Workspace '{}' loaded and updated.", refreshed.project_id);
     Ok(0)
 }
 
@@ -98,7 +127,35 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 || (args.command.len() == 3 && args.command[2] == "--dry-run") =>
         {
             let dry_run = args.command.len() == 3;
-            let removed = workspace::cleanup(dry_run)?;
+            let mut progress = if !args.json && !args.quiet {
+                console::tui::Progress::start(
+                    "WORKSPACE CLEANUP",
+                    "Local registry",
+                    &[
+                        "Read workspace registry",
+                        "Inspect paths and reconcile registrations",
+                        "Summarize result",
+                    ],
+                )?
+            } else {
+                None
+            };
+            let mut stage = 0usize;
+            let removed = workspace::cleanup_with_progress(dry_run, &mut |message| {
+                if let Some(view) = &mut progress {
+                    if stage > 0 {
+                        view.advance()?;
+                    }
+                    view.note(message)?;
+                }
+                stage += 1;
+                Ok(())
+            })?;
+            if let Some(view) = &mut progress {
+                view.note(format!("{} stale registrations", removed.len()))?;
+                view.complete()?;
+            }
+            drop(progress);
             let changes = removed
                 .iter()
                 .map(|entry| {

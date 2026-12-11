@@ -124,8 +124,18 @@ pub fn path_status(workspace: &Workspace) -> Result<PathStatus> {
 }
 
 pub fn cleanup(dry_run: bool) -> Result<Vec<Workspace>> {
+    cleanup_with_progress(dry_run, &mut |_| Ok(()))
+}
+
+pub fn cleanup_with_progress(
+    dry_run: bool,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<Vec<Workspace>> {
+    progress("Read workspace registry")?;
+    let candidates = list()?;
+    progress("Inspect paths and reconcile registrations")?;
     let mut stale = Vec::new();
-    for candidate in list()? {
+    for candidate in candidates {
         let status = path_status(&candidate)?;
         if status.private_exists && status.checkout_exists != Some(false) {
             continue;
@@ -172,6 +182,7 @@ pub fn cleanup(dry_run: bool) -> Result<Vec<Workspace>> {
         })?;
         stale.push(current);
     }
+    progress("Summarize result")?;
     Ok(stale)
 }
 

@@ -1,0 +1,807 @@
+//! Shared terminal surface for interactive AgentCtl commands.
+use crate::ui::theme;
+use crate::{err, Result};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use crossterm::{cursor, execute};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Gauge, List, ListState, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
+use std::io::{self, IsTerminal};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub const BG: Color = theme::CANVAS;
+pub const PANEL: Color = theme::PANEL;
+pub const DETAIL_PANEL: Color = theme::PANEL;
+pub const LINE: Color = theme::BORDER;
+pub const TEXT: Color = theme::TEXT;
+pub const DIM: Color = theme::MUTED;
+pub const TEAL: Color = theme::FOCUSED_BORDER;
+pub const LIME: Color = theme::LIME;
+pub const PURPLE: Color = theme::FOCUSED_BORDER;
+pub const RED: Color = theme::ERROR;
+pub const HEADER: Color = theme::PANEL;
+pub const FOOTER: Color = theme::PANEL;
+pub const FOCUS: Color = theme::SELECTED;
+
+type Backend = CrosstermBackend<io::Stderr>;
+
+pub fn available() -> bool {
+    io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+
+pub struct Tui {
+    terminal: Terminal<Backend>,
+    pinned_navigation: Option<(Vec<String>, usize)>,
+}
+
+impl Tui {
+    pub fn new() -> Result<Self> {
+        if !available() {
+            return Err(err(2, "An interactive terminal is required."));
+        }
+        enable_raw_mode().map_err(|e| err(2, format!("Cannot enable terminal input: {e}")))?;
+        if let Err(e) = execute!(io::stderr(), EnterAlternateScreen, cursor::Hide) {
+            let _ = disable_raw_mode();
+            return Err(err(2, format!("Cannot open terminal screen: {e}")));
+        }
+        let terminal = Terminal::new(CrosstermBackend::new(io::stderr())).map_err(|e| {
+            let _ = execute!(io::stderr(), LeaveAlternateScreen, cursor::Show);
+            let _ = disable_raw_mode();
+            err(2, format!("Cannot initialize terminal screen: {e}"))
+        })?;
+        ACTIVE.store(true, Ordering::Relaxed);
+        Ok(Self {
+            terminal,
+            pinned_navigation: None,
+        })
+    }
+
+    pub fn pin_navigation(&mut self, sections: &[&str], selected: usize) {
+        self.pinned_navigation =
+            Some((sections.iter().map(|s| (*s).to_owned()).collect(), selected));
+    }
+
+    pub fn draw(&mut self, render: impl FnOnce(&mut Frame<'_>)) -> Result<()> {
+        self.terminal
+            .draw(render)
+            .map(|_| ())
+            .map_err(|e| err(2, format!("Cannot draw terminal screen: {e}")))
+    }
+
+    pub fn key(&self) -> Result<KeyEvent> {
+        loop {
+            match event::read().map_err(|e| err(2, format!("Cannot read terminal key: {e}")))? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => return Ok(key),
+                Event::Resize(_, _) => continue,
+                _ => continue,
+            }
+        }
+    }
+
+    pub fn edit_field(
+        &mut self,
+        section: &str,
+        labels: &[String],
+        selected: usize,
+        initial: &str,
+    ) -> Result<Option<String>> {
+        let mut value = initial.chars().collect::<Vec<_>>();
+        let mut cursor = value.len();
+        let pinned = self.pinned_navigation.clone();
+        loop {
+            let mut shown = value.clone();
+            shown.insert(cursor, '▌');
+            let row = shown.iter().collect::<String>();
+            self.draw(|frame| {
+                let body = shell(
+                    frame,
+                    section,
+                    "EDIT FIELD",
+                    &labels[selected],
+                    "← / Esc Back  ·  Enter Save  ·  Backspace Delete",
+                    "Project configuration",
+                    "Editing",
+                );
+                let [left, right] = columns(body);
+                if let Some((sections, index)) = &pinned {
+                    list_focus(frame, left, "SECTIONS", sections, *index, TEAL, false);
+                    let areas = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Percentage(45), Constraint::Min(6)])
+                        .split(right);
+                    list_focus(frame, areas[0], "FIELDS", labels, selected, TEAL, false);
+                    list_focus(frame, areas[1], "VALUE", &[row], 0, PURPLE, true);
+                } else {
+                    list_focus(frame, left, "FIELDS", labels, selected, TEAL, false);
+                    list_focus(frame, right, "VALUE", &[row], 0, PURPLE, true);
+                }
+            })?;
+            let key = self.key()?;
+            match key.code {
+                KeyCode::Enter => {
+                    return Ok(Some(value.iter().collect::<String>().trim().to_owned()))
+                }
+                KeyCode::Esc => return Ok(None),
+                KeyCode::Left if cursor == 0 => return Ok(None),
+                KeyCode::Left => cursor -= 1,
+                KeyCode::Right => cursor = (cursor + 1).min(value.len()),
+                KeyCode::Home => cursor = 0,
+                KeyCode::End => cursor = value.len(),
+                KeyCode::Backspace if cursor > 0 => {
+                    value.remove(cursor - 1);
+                    cursor -= 1;
+                }
+                KeyCode::Delete if cursor < value.len() => {
+                    value.remove(cursor);
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    value.clear();
+                    cursor = 0;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    value.insert(cursor, c);
+                    cursor += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_field(
+        &mut self,
+        section: &str,
+        labels: &[String],
+        selected: usize,
+        choices: &[String],
+        current: usize,
+        multi: bool,
+        checked: &[usize],
+    ) -> Result<Option<Vec<usize>>> {
+        let mut cursor = current.min(choices.len().saturating_sub(1));
+        let mut active = checked.to_vec();
+        let pinned = self.pinned_navigation.clone();
+        loop {
+            let rows = choices
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let mark = if multi {
+                        if active.contains(&i) {
+                            "[✓]"
+                        } else {
+                            "[ ]"
+                        }
+                    } else if active.contains(&i) {
+                        "●"
+                    } else {
+                        "○"
+                    };
+                    format!("{mark} {v}")
+                })
+                .collect::<Vec<_>>();
+            self.draw(|frame| {
+                let body = shell(
+                    frame,
+                    section,
+                    "SELECT OPTION",
+                    &labels[selected],
+                    if multi {
+                        "↑↓ Move  ·  Space Toggle  ·  Enter Save  ·  ← / Esc Back"
+                    } else {
+                        "↑↓ Move  ·  Enter Select  ·  ← / Esc Back"
+                    },
+                    "Project configuration",
+                    "Selecting",
+                );
+                let [left, right] = columns(body);
+                if let Some((sections, index)) = &pinned {
+                    list_focus(frame, left, "SECTIONS", sections, *index, TEAL, false);
+                    let areas = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Percentage(40), Constraint::Min(6)])
+                        .split(right);
+                    list_focus(frame, areas[0], "FIELDS", labels, selected, TEAL, false);
+                    list_focus(frame, areas[1], "OPTIONS", &rows, cursor, PURPLE, true);
+                } else {
+                    list_focus(frame, left, "FIELDS", labels, selected, TEAL, false);
+                    list_focus(frame, right, "OPTIONS", &rows, cursor, PURPLE, true);
+                }
+            })?;
+            match self.key()?.code {
+                KeyCode::Up => cursor = cursor.saturating_sub(1),
+                KeyCode::Down => cursor = (cursor + 1).min(choices.len().saturating_sub(1)),
+                KeyCode::Char(' ') if multi => {
+                    if active.contains(&cursor) {
+                        active.retain(|i| *i != cursor);
+                    } else {
+                        active.push(cursor);
+                    }
+                }
+                KeyCode::Enter => return Ok(Some(if multi { active } else { vec![cursor] })),
+                KeyCode::Left | KeyCode::Esc => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn confirm(
+        &mut self,
+        section: &str,
+        question: &str,
+        choices: &[&str],
+    ) -> Result<Option<usize>> {
+        let options = choices.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut cursor = 0;
+        loop {
+            self.draw(|frame| {
+                let body = shell(
+                    frame,
+                    section,
+                    "CONFIRM",
+                    question,
+                    "↑↓ Move  ·  Enter Confirm  ·  ← / Esc Back",
+                    "Project configuration",
+                    "Review",
+                );
+                let [left, right] = columns(body);
+                details(frame, left, "SUMMARY", &[question.to_owned()]);
+                list(frame, right, "CHOOSE AN ACTION", &options, cursor, PURPLE);
+            })?;
+            match self.key()?.code {
+                KeyCode::Up => cursor = cursor.saturating_sub(1),
+                KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
+                KeyCode::Enter => return Ok(Some(cursor)),
+                KeyCode::Left | KeyCode::Esc => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn prompt(&mut self, label: &str, initial: &str) -> Result<Option<String>> {
+        let mut value = initial.chars().collect::<Vec<_>>();
+        let mut cursor = value.len();
+        loop {
+            let mut shown = value.clone();
+            shown.insert(cursor, '▌');
+            let shown = shown.iter().collect::<String>();
+            self.draw(|frame| {
+                let body = shell(
+                    frame,
+                    "INPUT",
+                    "",
+                    label,
+                    "Type value  ·  Backspace Delete  ·  Enter Confirm  ·  Esc Cancel",
+                    "Current project",
+                    "Editing",
+                );
+                let [left, right] = columns(body);
+                list(frame, left, "FIELD", &[label.to_owned()], 0, TEAL);
+                details(frame, right, "VALUE", &[shown]);
+            })?;
+            let key = self.key()?;
+            match key.code {
+                KeyCode::Enter => {
+                    return Ok(Some(value.iter().collect::<String>().trim().to_owned()))
+                }
+                KeyCode::Esc => return Ok(None),
+                KeyCode::Left => cursor = cursor.saturating_sub(1),
+                KeyCode::Right => cursor = (cursor + 1).min(value.len()),
+                KeyCode::Home => cursor = 0,
+                KeyCode::End => cursor = value.len(),
+                KeyCode::Backspace if cursor > 0 => {
+                    value.remove(cursor - 1);
+                    cursor -= 1;
+                }
+                KeyCode::Delete if cursor < value.len() => {
+                    value.remove(cursor);
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    value.clear();
+                    cursor = 0;
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    value.insert(cursor, c);
+                    cursor += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn browse(&mut self, start: &Path, question: &str) -> Result<Option<PathBuf>> {
+        let mut current = start.to_path_buf();
+        let mut cursor = 0usize;
+        let mut notice: Option<String> = None;
+        loop {
+            let mut dirs = std::fs::read_dir(&current)
+                .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
+                .collect::<Vec<_>>();
+            dirs.sort();
+            let mut rows = vec![
+                "Use this directory".to_owned(),
+                "..  Parent directory".to_owned(),
+            ];
+            rows.extend(
+                dirs.iter()
+                    .map(|p| format!("{}/", p.file_name().unwrap_or_default().to_string_lossy())),
+            );
+            cursor = cursor.min(rows.len() - 1);
+            let selected_path = match cursor {
+                1 => current.parent().unwrap_or(&current).to_path_buf(),
+                i if i >= 2 => dirs[i - 2].clone(),
+                _ => current.clone(),
+            };
+            let kind = if selected_path.join(".git").exists() {
+                "Git checkout"
+            } else {
+                "Directory"
+            };
+            self.draw(|frame| {
+                let body = shell(
+                    frame,
+                    "BROWSE",
+                    "",
+                    question,
+                    "↑↓ Directory  ·  Enter Open/Select  ·  ← Parent  ·  n New  ·  Esc Back",
+                    &current.display().to_string(),
+                    "Browsing",
+                );
+                let [left, right] = columns(body);
+                list(frame, left, "DIRECTORIES", &rows, cursor, TEAL);
+                let mut lines = vec![
+                    format!("Path   {}", selected_path.display()),
+                    format!("Type   {kind}"),
+                    format!("{} folders", dirs.len()),
+                ];
+                if let Some(message) = &notice {
+                    lines.push(String::new());
+                    lines.push(message.clone());
+                }
+                details(frame, right, "DIRECTORY DETAILS", &lines);
+            })?;
+            match self.key()?.code {
+                KeyCode::Up => cursor = cursor.saturating_sub(1),
+                KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
+                KeyCode::Esc => return Ok(None),
+                KeyCode::Left => {
+                    current.pop();
+                    cursor = 0;
+                }
+                KeyCode::Char('n') => {
+                    if let Some(name) = self.prompt("New directory name", "")? {
+                        let relative = crate::config::safe_relative(&name, "directory name");
+                        if relative
+                            .as_ref()
+                            .map_or(true, |p| p.components().count() != 1)
+                            || name == "."
+                        {
+                            notice = Some("Enter one valid directory name.".into());
+                            continue;
+                        }
+                        let new_path = current.join(name);
+                        if let Err(e) = std::fs::create_dir(&new_path) {
+                            notice = Some(format!("Cannot create directory: {e}"));
+                            continue;
+                        }
+                        current = new_path;
+                        cursor = 0;
+                        notice = None;
+                    }
+                }
+                KeyCode::Enter => match cursor {
+                    0 => return Ok(Some(current)),
+                    1 => {
+                        current.pop();
+                        cursor = 0;
+                    }
+                    i => {
+                        current = dirs[i - 2].clone();
+                        cursor = 0;
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+
+    pub fn choose(
+        &mut self,
+        title: &str,
+        rows: &[String],
+        multi: bool,
+        defaults: &[usize],
+    ) -> Result<Option<Vec<usize>>> {
+        if rows.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut cursor = defaults.first().copied().unwrap_or(0).min(rows.len() - 1);
+        let mut selected = (0..rows.len())
+            .map(|i| defaults.contains(&i))
+            .collect::<Vec<_>>();
+        loop {
+            let display = rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    if multi {
+                        format!("{} {row}", if selected[i] { "[✓]" } else { "[ ]" })
+                    } else {
+                        row.clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            self.draw(|frame| {
+                let body = shell(
+                    frame,
+                    "SELECT",
+                    "",
+                    title,
+                    if multi {
+                        "↑↓ Move  ·  Space Toggle  ·  Enter Confirm  ·  Esc Back"
+                    } else {
+                        "↑↓ Move  ·  Enter Select  ·  Esc Back"
+                    },
+                    "Current project",
+                    &format!("{} options", rows.len()),
+                );
+                let [left, right] = columns(body);
+                list(frame, left, "OPTIONS", &display, cursor, TEAL);
+                details(frame, right, "SELECTED", &[rows[cursor].clone()]);
+            })?;
+            match self.key()?.code {
+                KeyCode::Up => cursor = cursor.saturating_sub(1),
+                KeyCode::Down => cursor = (cursor + 1).min(rows.len() - 1),
+                KeyCode::Char(' ') if multi => selected[cursor] = !selected[cursor],
+                KeyCode::Enter => {
+                    return Ok(Some(if multi {
+                        selected
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, v)| v.then_some(i))
+                            .collect()
+                    } else {
+                        vec![cursor]
+                    }))
+                }
+                KeyCode::Esc => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        let _ = self.terminal.show_cursor();
+        let _ = execute!(io::stderr(), LeaveAlternateScreen, cursor::Show);
+        let _ = disable_raw_mode();
+        ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
+pub struct Progress {
+    tui: Tui,
+    section: String,
+    workspace: String,
+    steps: Vec<String>,
+    current: usize,
+    activity: Vec<String>,
+}
+
+impl Progress {
+    pub fn start(section: &str, workspace: &str, steps: &[&str]) -> Result<Option<Self>> {
+        if !available() {
+            return Ok(None);
+        }
+        let mut progress = Self {
+            tui: Tui::new()?,
+            section: section.to_owned(),
+            workspace: workspace.to_owned(),
+            steps: steps.iter().map(|s| (*s).to_owned()).collect(),
+            current: 0,
+            activity: Vec::new(),
+        };
+        progress.draw()?;
+        Ok(Some(progress))
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        let section = self.section.clone();
+        let workspace = self.workspace.clone();
+        let steps = self.steps.clone();
+        let current = self.current;
+        let activity = self.activity.clone();
+        self.tui.draw(|frame| {
+            let body = shell(
+                frame,
+                &section,
+                "IN PROGRESS",
+                &format!("{} in progress", section.to_lowercase()),
+                "Progress updates automatically",
+                &workspace,
+                &format!("{} / {} complete", current, steps.len()),
+            );
+            let panes = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Percentage(62),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                ])
+                .split(body);
+            let [left, right] = [panes[0], panes[2]];
+            let rows = steps
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    format!(
+                        "{} {s}",
+                        if i < current {
+                            "✓"
+                        } else if i == current {
+                            "●"
+                        } else {
+                            "○"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>();
+            list_focus(
+                frame,
+                left,
+                "STEPS",
+                &rows,
+                current.min(rows.len().saturating_sub(1)),
+                TEAL,
+                false,
+            );
+            let right_rows = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(5), Constraint::Min(1)])
+                .split(right);
+            frame.render_widget(
+                Gauge::default()
+                    .block(theme::panel("PROGRESS", false))
+                    .gauge_style(Style::default().fg(LIME).bg(FOCUS))
+                    .percent(if steps.is_empty() {
+                        100
+                    } else {
+                        (current * 100 / steps.len()) as u16
+                    }),
+                right_rows[0],
+            );
+            details(frame, right_rows[1], "ACTIVITY", &activity);
+        })
+    }
+
+    pub fn note(&mut self, message: impl Into<String>) -> Result<()> {
+        self.activity.push(message.into());
+        if self.activity.len() > 18 {
+            self.activity.remove(0);
+        }
+        self.draw()
+    }
+
+    pub fn advance(&mut self) -> Result<()> {
+        self.current = (self.current + 1).min(self.steps.len());
+        self.draw()
+    }
+
+    pub fn complete(&mut self) -> Result<()> {
+        self.current = self.steps.len();
+        self.draw()
+    }
+}
+
+pub fn shell(
+    frame: &mut Frame<'_>,
+    section: &str,
+    step: &str,
+    question: &str,
+    keys: &str,
+    workspace: &str,
+    status: &str,
+) -> Rect {
+    let area = frame.area();
+    frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Length(2),
+            Constraint::Min(5),
+            Constraint::Length(3),
+        ])
+        .split(area);
+    let head_row = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(68), Constraint::Min(1)])
+        .split(vertical[0]);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "  >_  ",
+                Style::default().fg(LIME).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("│  ", Style::default().fg(LINE)),
+            Span::styled(
+                "agentctl  ",
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            ),
+            theme::badge(section.to_uppercase()),
+        ]))
+        .block(
+            Block::default()
+                .borders(Borders::BOTTOM)
+                .border_style(Style::default().fg(LINE)),
+        )
+        .style(Style::default().bg(HEADER)),
+        head_row[0],
+    );
+    frame.render_widget(
+        Paragraph::new(step.to_owned())
+            .alignment(ratatui::layout::Alignment::Right)
+            .block(
+                Block::default()
+                    .borders(Borders::BOTTOM)
+                    .border_style(Style::default().fg(LINE)),
+            )
+            .style(Style::default().fg(DIM).bg(HEADER)),
+        head_row[1],
+    );
+    frame.render_widget(
+        Paragraph::new(format!("  {question}")).style(
+            Style::default()
+                .fg(TEXT)
+                .bg(BG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        vertical[1],
+    );
+    let foot_row = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(70), Constraint::Min(1)])
+        .split(vertical[3]);
+    let mut hints = vec![Span::raw("  ")];
+    for (i, hint) in keys
+        .split('·')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .enumerate()
+    {
+        if i > 0 {
+            hints.push(Span::raw("  "));
+        }
+        let (key, action) = hint.split_once(' ').unwrap_or((hint, ""));
+        hints.push(theme::key_badge(key));
+        hints.push(Span::styled(format!(" {action}"), Style::default().fg(DIM)));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(hints))
+            .block(
+                Block::default()
+                    .borders(Borders::TOP)
+                    .border_style(Style::default().fg(LINE)),
+            )
+            .style(Style::default().bg(FOOTER)),
+        foot_row[0],
+    );
+    frame.render_widget(
+        Paragraph::new(format!("● {workspace}  ·  {status}"))
+            .alignment(ratatui::layout::Alignment::Right)
+            .block(
+                Block::default()
+                    .borders(Borders::TOP)
+                    .border_style(Style::default().fg(LINE)),
+            )
+            .style(Style::default().fg(LIME).bg(FOOTER)),
+        foot_row[1],
+    );
+    vertical[2]
+}
+
+pub fn columns(area: Rect) -> [Rect; 2] {
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(38),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(area);
+    [panes[0], panes[2]]
+}
+
+pub fn box_block(title: &str, color: Color) -> Block<'_> {
+    theme::panel(title, color == TEAL || color == PURPLE)
+}
+
+pub fn list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    items: &[String],
+    selected: usize,
+    color: Color,
+) {
+    list_focus(frame, area, title, items, selected, color, true);
+}
+
+pub fn list_focus(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    items: &[String],
+    selected: usize,
+    _color: Color,
+    focused: bool,
+) {
+    let navigation = area.x < frame.area().x + frame.area().width / 3;
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(i, s)| theme::item(s.clone(), focused && i == selected))
+        .collect::<Vec<_>>();
+    let mut state = ListState::default().with_selected(focused.then_some(selected));
+    frame.render_stateful_widget(
+        List::new(rows)
+            .block(theme::panel_with_background(
+                title,
+                focused,
+                if navigation { BG } else { PANEL },
+            ))
+            .highlight_style(Style::default().bg(FOCUS))
+            .highlight_symbol(""),
+        area,
+        &mut state,
+    );
+}
+
+pub fn details(frame: &mut Frame<'_>, area: Rect, title: &str, lines: &[String]) {
+    frame.render_widget(
+        Paragraph::new(lines.join("\n"))
+            .block(theme::panel(title, false))
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+pub fn overlay(frame: &mut Frame<'_>, title: &str, content: &str) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(8).min(86);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + area.height / 3,
+        width,
+        7.min(area.height),
+    );
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(content)
+            .block(box_block(title, TEAL))
+            .wrap(Wrap { trim: false }),
+        rect,
+    );
+}

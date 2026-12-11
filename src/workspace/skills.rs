@@ -139,7 +139,11 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
         });
     }
     let parsed = git_source(&entry.source)?;
-    let reference = parsed.reference.as_deref().unwrap_or("HEAD");
+    let reference = entry
+        .reference
+        .as_deref()
+        .or(parsed.reference.as_deref())
+        .unwrap_or("HEAD");
     let remote = if entry.source_type == MarketplaceType::Github {
         format!(
             "https://github.com/{}",
@@ -508,7 +512,14 @@ impl Resolver<'_> {
                     "Correct the skill name or source, then rerun setup.",
                 )
             };
-            let key = (entry.source_type.clone(), entry.source.clone());
+            let key = (
+                entry.source_type.clone(),
+                format!(
+                    "{}#{}",
+                    entry.source,
+                    entry.reference.as_deref().unwrap_or("")
+                ),
+            );
             if !self.sources.contains_key(&key) {
                 let source = source(self.config, entry, self.mode).map_err(|cause| {
                     error(format!(

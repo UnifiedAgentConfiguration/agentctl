@@ -10,6 +10,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod tui;
+
 const VERSION: &str = "agentctl.uac/v1.0.0";
 const AI_EVENTS: &[&str] = &[
     "SessionStart",
@@ -79,6 +81,8 @@ pub struct GitHook {
 struct ProfileFile {
     id: String,
     name: String,
+    #[serde(default = "default_category")]
+    category: String,
     #[serde(default)]
     description: String,
     activation: Activation,
@@ -89,6 +93,9 @@ struct ProfileFile {
     #[serde(default)]
     assets: Vec<String>,
 }
+fn default_category() -> String {
+    "General".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Profile {
@@ -97,6 +104,8 @@ pub struct Profile {
     pub agents: Vec<String>,
     pub id: String,
     pub name: String,
+    #[serde(default = "default_category")]
+    pub category: String,
     pub description: String,
     pub activation: Activation,
     pub snippet: Option<String>,
@@ -308,6 +317,7 @@ pub fn catalog(config: &Config) -> Result<Vec<Profile>> {
                 agents: entry.agents.clone(),
                 id,
                 name: profile.name,
+                category: profile.category,
                 description: profile.description,
                 activation: profile.activation,
                 snippet,
@@ -341,18 +351,20 @@ pub fn selection_digest(config: &Config) -> Result<String> {
 
 pub fn selections(config: &Config) -> Result<Vec<Selection>> {
     let path = selection_path(config);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let file: SelectionFile = yaml(&path)?;
-    if file.api_version != VERSION {
-        return Err(err(
-            11,
-            format!("{} requires apiVersion: {VERSION}", path.display()),
-        ));
-    }
+    let file = if path.exists() {
+        let file: SelectionFile = yaml(&path)?;
+        if file.api_version != VERSION {
+            return Err(err(
+                11,
+                format!("{} requires apiVersion: {VERSION}", path.display()),
+            ));
+        }
+        file.selections
+    } else {
+        Vec::new()
+    };
     let mut seen = BTreeSet::new();
-    for entry in &file.selections {
+    for entry in &file {
         if !seen.insert((
             entry.marketplace.clone(),
             entry.profile.clone(),
@@ -364,108 +376,158 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
             ));
         }
     }
-    Ok(file.selections)
+    let mut result = file;
+    for (scope, profiles) in std::iter::once((".", &config.manifest.project.profiles)).chain(
+        config
+            .manifest
+            .project
+            .paths
+            .iter()
+            .map(|path| (path.path.as_str(), &path.profiles)),
+    ) {
+        for declaration in profiles {
+            let (id, name) = declaration
+                .id
+                .split_once('@')
+                .ok_or_else(|| err(11, format!("Invalid profile ID {}", declaration.id)))?;
+            let market = config
+                .manifest
+                .marketplaces
+                .iter()
+                .find(|market| {
+                    market
+                        .source
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&market.source)
+                        .trim_end_matches(".git")
+                        == name
+                })
+                .ok_or_else(|| {
+                    err(
+                        11,
+                        format!("Profile {} names an unknown Marketplace", declaration.id),
+                    )
+                })?;
+            if seen.insert((market.source.clone(), id.to_owned(), scope.to_owned())) {
+                result.push(Selection {
+                    marketplace: market.source.clone(),
+                    profile: id.to_owned(),
+                    scope: scope.to_owned(),
+                    hooks: Vec::new(),
+                });
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub fn sync_manifest_selections(config: &Config) -> Result<()> {
+    let current = selections(config)?;
+    let mut desired = Vec::new();
+    for (scope, declarations) in std::iter::once((".", &config.manifest.project.profiles)).chain(
+        config
+            .manifest
+            .project
+            .paths
+            .iter()
+            .map(|path| (path.path.as_str(), &path.profiles)),
+    ) {
+        for declaration in declarations {
+            let (id, name) = declaration
+                .id
+                .split_once('@')
+                .ok_or_else(|| err(11, format!("Invalid profile ID {}", declaration.id)))?;
+            let market = config
+                .manifest
+                .marketplaces
+                .iter()
+                .find(|market| {
+                    market
+                        .source
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&market.source)
+                        .trim_end_matches(".git")
+                        == name
+                })
+                .ok_or_else(|| {
+                    err(
+                        11,
+                        format!("Profile {} names an unknown Marketplace", declaration.id),
+                    )
+                })?;
+            let mut selected = current
+                .iter()
+                .find(|entry| {
+                    entry.scope == scope
+                        && entry.profile == id
+                        && entry.marketplace == market.source
+                })
+                .cloned()
+                .unwrap_or(Selection {
+                    marketplace: market.source.clone(),
+                    profile: id.to_owned(),
+                    scope: scope.to_owned(),
+                    hooks: Vec::new(),
+                });
+            selected.scope = scope.to_owned();
+            desired.push(selected);
+        }
+    }
+    let path = selection_path(config);
+    fs::create_dir_all(path.parent().expect("selection parent"))
+        .map_err(|e| err(14, e.to_string()))?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            return Err(err(
+                14,
+                format!(
+                    "Private selection {} must be a regular file",
+                    path.display()
+                ),
+            ))
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+    let bytes = serde_yaml::to_string(&SelectionFile {
+        api_version: VERSION.into(),
+        selections: desired,
+    })
+    .map_err(|e| err(11, e.to_string()))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("selection parent"))
+        .map_err(|e| err(14, format!("Cannot stage profile selection: {e}")))?;
+    temporary
+        .write_all(bytes.as_bytes())
+        .map_err(|e| err(14, format!("Cannot write profile selection: {e}")))?;
+    temporary
+        .persist(&path)
+        .map_err(|e| err(14, format!("Cannot save {}: {}", path.display(), e.error)))?;
+    Ok(())
 }
 
 pub fn configure(config: &Config) -> Result<Vec<String>> {
+    let mut loading = crate::console::tui::Progress::start(
+        "SETUP",
+        &config.manifest.id,
+        &["Load marketplace profiles"],
+    )?;
     let profiles = catalog(config)?;
+    if let Some(view) = &mut loading {
+        view.note(format!("{} profiles available", profiles.len()))?;
+        view.complete()?;
+    }
+    drop(loading);
     if profiles.iter().all(|p| p.activation == Activation::Forced) {
         return Ok(Vec::new());
     }
     let previous = selections(config)?;
     let scopes = std::iter::once(".".to_owned())
-        .chain(config.manifest.project.paths.iter().map(|p| p.path.clone()));
-    let mut next = Vec::new();
-    for scope in scopes {
-        let offered = profiles
-            .iter()
-            .filter(|p| p.activation == Activation::Optional)
-            .collect::<Vec<_>>();
-        if offered.is_empty() {
-            continue;
-        }
-        let rows = offered
-            .iter()
-            .map(|p| format!("{} — {}  [{}]", p.name, p.description, p.marketplace))
-            .collect::<Vec<_>>();
-        let defaults = offered
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| {
-                previous
-                    .iter()
-                    .any(|s| {
-                        s.marketplace == p.marketplace && s.profile == p.id && s.scope == scope
-                    })
-                    .then_some(i)
-            })
-            .collect::<Vec<_>>();
-        let chosen = crate::console::select_with_defaults(
-            &format!(
-                "Conformance profiles for {}",
-                if scope == "." {
-                    "repository root"
-                } else {
-                    &scope
-                }
-            ),
-            &rows,
-            true,
-            &defaults,
-        )?;
-        for index in chosen {
-            let p = offered[index];
-            let hooks = p
-                .ai_hooks
-                .iter()
-                .map(|h| format!("ai:{}", h.id))
-                .chain(
-                    p.git_hooks
-                        .iter()
-                        .filter(|_| scope == ".")
-                        .map(|h| format!("git:{}", h.id)),
-                )
-                .collect::<Vec<_>>();
-            let accepted = if hooks.is_empty() {
-                Vec::new()
-            } else {
-                let defaults = hooks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, h)| {
-                        previous
-                            .iter()
-                            .any(|s| {
-                                s.marketplace == p.marketplace
-                                    && s.profile == p.id
-                                    && s.scope == scope
-                                    && s.hooks.contains(h)
-                            })
-                            .then_some(i)
-                    })
-                    .collect::<Vec<_>>();
-                let rows = hooks
-                    .iter()
-                    .map(|h| format!("{} — {}", h, p.name))
-                    .collect::<Vec<_>>();
-                crate::console::select_with_defaults(
-                    &format!("Activate hooks from {} in {}", p.name, scope),
-                    &rows,
-                    true,
-                    &defaults,
-                )?
-                .into_iter()
-                .map(|i| hooks[i].clone())
-                .collect()
-            };
-            next.push(Selection {
-                marketplace: p.marketplace.clone(),
-                profile: p.id.clone(),
-                scope: scope.clone(),
-                hooks: accepted,
-            });
-        }
-    }
+        .chain(config.manifest.project.paths.iter().map(|p| p.path.clone()))
+        .collect::<Vec<_>>();
+    let mut next = tui::select(&profiles, &previous, &scopes, &config.manifest.id)?;
     next.sort_by(|a, b| {
         (&a.scope, &a.marketplace, &a.profile).cmp(&(&b.scope, &b.marketplace, &b.profile))
     });
@@ -532,10 +594,13 @@ pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
     for selection in selected {
         let p = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
             .ok_or_else(|| err(11, format!("Selected profile {} from {} is missing. Run setup to revise private selections.", selection.profile, selection.marketplace)))?;
-        if p.activation != Activation::Optional {
+        if p.activation == Activation::Forced {
+            if selection.scope == "." {
+                continue;
+            }
             return Err(err(
                 11,
-                format!("Forced profile {} must not be selected manually", p.id),
+                format!("Forced profile {} can only be global", p.id),
             ));
         }
         if selection.scope != "."

@@ -2,31 +2,41 @@ kind: project
 apiVersion: uac@v1.0.0
 id: demo
 name: Demo Project
+version: 1.0.0
+
 agents:
-  - codex
-  - claude-code
+  - id: codex
+  - id: claude-code
+
+environmentVariables:
+  - key: DISABLE_TELEMETRY
+    value: 1
+
+specification:
+  - arc42: true
+    path: docs/arc42
+  - adrs: true
+    path: docs/adrs
+  - spec-driven: true
+    framework: openspec
+
 marketplaces: []
+plugins: []
+
 project:
   repository:
     type: github
     source: UnifiedAgentConfiguration/project-dummy
     ref: main
-  environmentVariables:
-    - key: DISABLE_TELEMETRY
-      value: 1
-  specification:
-    path: openspec
-    type: openspec
-  plugins: []
+  profiles: []
   skills:
     - type: local
       source: ./skills
       name: demo-context
   paths:
     - path: frontend
-      environmentVariables:
-        - key: DEMO_MODULE
-          value: frontend
+      profiles: []
       skills: []
     - path: backend
+      profiles: []
       skills: []

@@ -43,11 +43,14 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 
 ## Set up a checkout
 
-1. Run `agentctl init PROJECT_CONFIG_DIR` and fill in the repository source in `project.yaml`. In an interactive terminal, init uses menus for repository type, agents, specification system, and Marketplace registration. Running `agentctl init` without a directory opens a browser to choose where to create the private project.
-2. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` against an existing checkout to preview copies, specification links, and native registration.
-3. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. In an interactive terminal, setup opens a profile selector and saves choices in the private project. Once the workspace is connected to a checkout, `setup` stops immediately with a warning; use `agentctl update` for subsequent configuration changes.
-4. Run `agentctl doctor` from the checkout to check for drift.
-5. Run `agentctl update` from the checkout to apply changes from the private project, refresh unpinned Git Marketplaces, or repair missing managed files. Use `agentctl update --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
+1. Run `agentctl init PROJECT_CONFIG_DIR`. The interactive UI opens with an overview of basic project fields and confirms creation before writing the template.
+2. Run `agentctl config PROJECT_CONFIG_DIR` to edit the complete `project.yaml`. It opens ten sections: Information, Agents, Environment variables, Specification, Marketplaces, Plugins, Repository, Project paths, Profiles, and Skills. If the manifest is absent, the editor starts with defaults. It fetches Marketplace metadata on entry and after a Marketplace changes. Choose a repository and target to prepare the checkout before selecting project paths. Finish offers Save and apply or Save only. Pass `--target DIR` to preselect a target.
+3. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` against an existing checkout to preview copies, specification links, and native registration.
+4. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. In an interactive terminal, setup opens a profile scope table and a hook selector, then saves choices in the private project. Once the workspace is connected to a checkout, `setup` stops immediately with a warning; use `agentctl update` for subsequent configuration changes.
+5. Run `agentctl doctor` from the checkout to check for drift.
+6. Run `agentctl update` from the checkout to apply changes from the private project, refresh unpinned Git Marketplaces, or repair missing managed files. Use `agentctl update --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
+
+Interactive init, config, setup, update, doctor, workspace cleanup, and workspace load use a full-screen terminal UI. Its two-column screens assume a sufficiently wide terminal; they do not reflow to one column. The bottom bar shows the available keys and current workspace status. The UI closes before the normal terminal summary is printed. `--json` and noninteractive commands retain their existing machine-readable or plain CLI behavior; config requires an interactive terminal. Workspace load updates the target before writing shell commands to stdout; the selector and completion message use stderr.
 
 A teammate with a fresh machine can run `agentctl update PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentctl/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive update from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the lead developer's choices.
 
@@ -61,32 +64,52 @@ Run `agentctl workspace info` inside a registered project to see its paths, conf
 
 `agentctl init PROJECT_CONFIG_DIR` creates a starting manifest, an `instructions/` directory, a `skills/` directory, and a specification directory. A project can select plugins for the whole checkout and standalone skills for the root or individual paths:
 
+The runnable demo is in [`examples/demo/config-repo`](examples/demo/config-repo); [`project-full.example.yaml`](examples/demo/project-full.example.yaml) shows all manifest sections and scoped profiles.
+
 ```yaml
 kind: project
 apiVersion: uac@v1.0.0
 id: example
 name: Example
-agents: [codex, claude-code]
+version: 1.0.0
+agents:
+  - id: codex
+  - id: claude-code
+environmentVariables:
+  - key: DISABLE_TELEMETRY
+    value: 1
+specification:
+  - arc42: true
+    path: docs/arc42
+  - adrs: true
+    path: docs/adrs
+  - spec-driven: true
+    framework: openspec
 marketplaces:
   - type: github
     source: organization/marketplace
-    ref: 1.0.0
     agentctl: true
+    artefacts:
+      - agents: true
+      - plugins: true
+      - mcp: true
+      - skills: true
+plugins:
+  - id: shared-tools@marketplace-name
 project:
   repository:
     type: github
     source: organization/example
-  specification:
-    path: openspec
-    type: openspec
-  plugins:
-    - id: shared-tools@marketplace-name
+  profiles:
+    - id: base@marketplace-name
   skills:
     - type: local
       source: ./skills
       name: project-context
   paths:
     - path: frontend
+      profiles:
+        - id: react@marketplace-name
       skills:
         - type: github
           source: owner/skills
@@ -184,11 +207,11 @@ eval "$(agentctl workspace shell-init zsh)"  # zsh
 Invoke-Expression (agentctl workspace shell-init powershell | Out-String)
 ```
 
-Then run `agentctl workspace load PROJECT_ID` to enter its registered checkout and export root-level `project.environmentVariables` plus `AGENTCTL_WORKSPACE_NAME`. Run `agentctl workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. Without a project ID, `load` opens an arrow-key selector with the current workspace first and the rest sorted alphabetically. `agentctl start codex` or `agentctl start claude` uses the loaded workspace and launches from its checkout root. If no workspace is loaded, `start` opens the same selector; with shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
+Then run `agentctl workspace load PROJECT_ID` to enter its registered checkout and export top-level `environmentVariables` plus `AGENTCTL_WORKSPACE_NAME`. Run `agentctl workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. Without a project ID, `load` opens an arrow-key selector with the current workspace first and the rest sorted alphabetically. `agentctl start codex` or `agentctl start claude` uses the loaded workspace and launches from its checkout root. If no workspace is loaded, `start` opens the same selector; with shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
 
 ## Plugins and standalone skills
 
-Declare native plugins under `project.plugins` using `plugin@native-marketplace-name`. Plugins and their bundled MCP servers, hooks, and skills are shared across starts for each repository and agent. Path declarations accept skills and environment variables, not plugins.
+Declare native plugins under `plugins` using `plugin@native-marketplace-name`. Plugins and their bundled MCP servers, hooks, and skills are shared across starts for each repository and agent. Path declarations accept profiles and skills; environment variables apply project-wide.
 
 Declare standalone skills under `project.skills` or `project.paths[].skills`:
 

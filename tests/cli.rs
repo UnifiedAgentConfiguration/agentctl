@@ -135,6 +135,7 @@ fn help_groups_commands_and_rejects_removed_entries() {
     assert!(!help.contains("private project"));
     let descriptions = [
         "Create a project configuration template",
+        "Edit project configuration and optionally apply it",
         "Clone or bind and configure a code checkout",
         "Check workspace configuration and managed files",
         "Refresh or bootstrap a checkout from project configuration",
@@ -161,6 +162,116 @@ fn help_groups_commands_and_rejects_removed_entries() {
     ] {
         assert_eq!(f.run(&f.private, removed).status.code(), Some(2));
     }
+}
+
+#[test]
+fn local_marketplace_catalog_exposes_indexed_configuration_choices() {
+    let temp = tempfile::tempdir().unwrap();
+    let market = temp.path().join("market");
+    fs::create_dir_all(market.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(market.join(".agentctl/profiles/rust")).unwrap();
+    fs::create_dir_all(market.join("skills/review")).unwrap();
+    fs::write(
+        market.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"team-market","plugins":[{"id":"formatter","name":"Formatter"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        market.join(".agentctl/config.yaml"),
+        "apiVersion: agentctl.uac/v1.0.0\nprofiles: [rust]\n",
+    )
+    .unwrap();
+    fs::write(
+        market.join(".agentctl/profiles/rust/profile.yaml"),
+        "id: rust\nname: Rust Standards\ncategory: Engineering\n",
+    )
+    .unwrap();
+    fs::write(
+        market.join("skills/review/SKILL.md"),
+        "---\nname: review\ndescription: Review changes\n---\n",
+    )
+    .unwrap();
+    let info = agentctl::console::catalog::fetch(
+        temp.path(),
+        "local",
+        market.to_str().unwrap(),
+        None,
+        None,
+    );
+    assert_eq!(info.status, "Ready");
+    assert_eq!(info.name.as_deref(), Some("team-market"));
+    assert_eq!(info.plugins, vec![("formatter".into(), "Formatter".into())]);
+    assert_eq!(info.profiles[0].2, "Engineering");
+    assert!(info.skills.contains(&"review".into()));
+}
+
+#[test]
+fn documentation_and_project_version_are_applied_from_manifest() {
+    let f = Fixture::new(false);
+    for path in ["docs/arc42", "docs/adr"] {
+        fs::create_dir_all(f.private.join(path)).unwrap();
+    }
+    let manifest = fs::read_to_string(f.private.join("project.yaml")).unwrap()
+        .replace("name: Example Project\n", "name: Example Project\nversion: 2.3.4\n")
+        .replace("  paths:", "  documentation:\n    arc42: {enabled: true, path: docs/arc42}\n    adr: {enabled: true, path: docs/adr}\n  paths:");
+    f.write_manifest(&manifest);
+    let parsed = agentctl::config::load(&f.private).unwrap();
+    assert_eq!(parsed.manifest.version, "2.3.4");
+    f.setup();
+    assert!(f.repo.join("docs/arc42").is_dir());
+    assert!(f.repo.join("docs/adr").is_dir());
+}
+
+#[test]
+fn public_project_layout_applies_documentation_guidance() {
+    let f = Fixture::new(false);
+    for path in ["docs/arc42", "docs/adrs"] {
+        fs::create_dir_all(f.private.join(path)).unwrap();
+    }
+    f.write_manifest("kind: project\napiVersion: uac@v1.0.0\nid: example\nname: Example Project\nversion: 1.0.0\nagents:\n  - id: codex\n  - id: claude-code\nenvironmentVariables:\n  - key: PROJECT_FLAG\n    value: 1\nspecification:\n  - arc42: true\n    path: docs/arc42\n  - adrs: true\n    path: docs/adrs\n  - spec-driven: true\n    framework: openspec\nmarketplaces: []\nplugins: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  profiles: []\n  skills: []\n  paths: []\n");
+    let parsed = agentctl::config::load(&f.private).unwrap();
+    assert_eq!(parsed.manifest.agents, ["codex", "claude-code"]);
+    assert_eq!(parsed.manifest.project.environment_variables.len(), 1);
+    f.setup();
+    let rules = fs::read_to_string(f.repo.join("AGENTS.md")).unwrap();
+    assert!(rules.contains("ADRs first, then Arc42, then specifications"));
+    assert!(rules.contains("docs/adrs"));
+    assert!(rules.contains("docs/arc42"));
+}
+
+#[test]
+fn full_public_manifest_example_parses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo/config-repo");
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo/project-full.example.yaml"),
+    )
+    .unwrap();
+    let parsed = agentctl::config::validate_text(&root, &text).unwrap();
+    assert_eq!(
+        parsed.manifest.project.profiles[0].id,
+        "base@marketplace-dummy"
+    );
+    assert_eq!(
+        parsed.manifest.project.paths[0].profiles[0].id,
+        "react@marketplace-dummy"
+    );
+    assert!(!parsed.manifest.marketplaces[0].plugin_enabled());
+}
+
+#[test]
+fn legacy_manifest_exports_current_public_sections() {
+    let f = Fixture::new(false);
+    let old = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    let value: serde_yaml::Value = serde_yaml::from_str(&old).unwrap();
+    let exported = agentctl::config::public_manifest(value);
+    let root = exported.as_mapping().unwrap();
+    assert!(root.contains_key(serde_yaml::Value::String("environmentVariables".into())));
+    assert!(root.contains_key(serde_yaml::Value::String("specification".into())));
+    assert!(root.contains_key(serde_yaml::Value::String("plugins".into())));
+    assert!(root.get("project").unwrap().get("specification").is_none());
+    assert_eq!(root.get("agents").unwrap()[0]["id"], "codex");
+    let text = serde_yaml::to_string(&exported).unwrap();
+    agentctl::config::validate_text(&f.private, &text).unwrap();
 }
 
 #[test]
@@ -197,11 +308,11 @@ fn init_creates_commented_template_without_overwriting() {
     let content = fs::read_to_string(private.join("project.yaml")).unwrap();
     assert!(content.contains("kind: project"));
     assert!(!content.contains("organization:"));
-    assert!(content.contains("#   plugins: false"));
+    assert!(content.contains("#     - plugins: true"));
     assert!(content.contains("apiVersion: uac@v1.0.0"));
     assert!(content.contains("repository:\n    type: github"));
     assert!(content.contains("source: \"\""));
-    assert!(content.contains("plugins: []                  # Optional project-wide plugins"));
+    assert!(content.contains("plugins: []"));
     assert!(content.contains("# - type: github"));
     assert!(content.contains("name: frontend-workflow"));
     assert!(private.join("skills").is_dir());
@@ -829,6 +940,9 @@ fn shell_start_loads_selected_workspace_before_launch() {
 fn workspace_shell_load_and_unload_restore_directory_and_environment() {
     let f = Fixture::new(false);
     f.setup();
+    let managed_rules = f.repo.join("AGENTS.md");
+    assert!(managed_rules.exists());
+    fs::remove_file(&managed_rules).unwrap();
     fs::hard_link(env!("CARGO_BIN_EXE_agentctl"), f.bin.join("agentctl")).unwrap();
     let path = std::env::join_paths(std::iter::once(f.bin.clone()).chain(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
@@ -854,6 +968,10 @@ fn workspace_shell_load_and_unload_restore_directory_and_environment() {
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            managed_rules.exists(),
+            "workspace load must apply the current project rules"
+        );
         assert!(
             text.contains(&format!(
                 "LOADED:{}:1:example",

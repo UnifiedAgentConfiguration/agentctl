@@ -1,3 +1,4 @@
+pub(super) mod config;
 pub(super) mod doctor;
 pub(super) mod init;
 pub(super) mod setup;

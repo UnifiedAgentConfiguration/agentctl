@@ -48,6 +48,9 @@ pub fn heading(value: &str) {
 }
 
 pub fn info(value: impl AsRef<str>) {
+    if super::tui::active() {
+        return;
+    }
     eprintln!("  {} {}", paint("›", Tone::Info, true), value.as_ref());
 }
 
