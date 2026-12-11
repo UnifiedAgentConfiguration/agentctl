@@ -14,7 +14,7 @@ The POSIX and PowerShell installers SHALL install the latest published release b
 
 #### Scenario: Install a pinned release
 
-- **WHEN** a user passes `v1.0.0`
+- **WHEN** a user passes `1.0.0`
 - **THEN** the installer downloads assets from that release rather than the latest release
 
 ### Requirement: Verify before replacement
@@ -45,5 +45,5 @@ The POSIX installer SHALL detect bash or zsh from the user's shell and add the i
 
 #### Scenario: Upgrade to a pinned version
 
-- **WHEN** a user runs `agentctl upgrade --tag v1.0.0`
-- **THEN** AgentCtl runs the installer for the `v1.0.0` release and retains the current installation location
+- **WHEN** a user runs `agentctl upgrade --tag 1.0.0`
+- **THEN** AgentCtl runs the installer for the `1.0.0` release and retains the current installation location

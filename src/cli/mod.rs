@@ -10,15 +10,16 @@ struct Args {
 
 fn print_help() {
     use agentctl::console::format::{self, Tone};
+    const COMMAND_WIDTH: usize = 43;
     fn command(name: &str, description: &str) {
         use agentctl::console::format::{self, Tone};
         println!(
             "  {} {description}",
-            format::paint(&format!("{name:<36}"), Tone::Info, false)
+            format::paint(&format!("{name:<COMMAND_WIDTH$}"), Tone::Info, false)
         );
     }
     format::heading("agentctl");
-    println!("  Configure private projects and launch isolated coding agents.");
+    println!("  Manage project configurations and launch isolated coding agents.");
     format::heading("Usage");
     println!(
         "  {}",
@@ -27,7 +28,7 @@ fn print_help() {
     format::heading("Project Configuration");
     command(
         "init [PROJECT_CONFIG_DIR]",
-        "Create a private project template",
+        "Create a project configuration template",
     );
     command(
         "setup [PROJECT_CONFIG_DIR] [--target DIR]",
@@ -37,7 +38,7 @@ fn print_help() {
     command("doctor", "Check workspace configuration and managed files");
     command(
         "update [PROJECT_CONFIG_DIR] [--target DIR]",
-        "Refresh or bootstrap a checkout from private configuration",
+        "Refresh or bootstrap a checkout from project configuration",
     );
     command(
         "start <codex|claude> [ARGS...]",
@@ -61,7 +62,7 @@ fn print_help() {
     ] {
         println!(
             "  {} {description}",
-            format::paint(&format!("{option:<36}"), Tone::Info, false)
+            format::paint(&format!("{option:<COMMAND_WIDTH$}"), Tone::Info, false)
         );
     }
     println!("\n  Without --target, setup opens a terminal directory browser. Use --target in scripts.\n");

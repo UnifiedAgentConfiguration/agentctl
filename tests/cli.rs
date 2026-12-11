@@ -113,6 +113,27 @@ fn help_groups_commands_and_rejects_removed_entries() {
     let workspaces = help.find("Workspaces").unwrap();
     assert!(configuration < status && status < workspaces);
     assert!(help.contains("workspace <COMMAND>"));
+    assert!(help.contains("Manage project configurations"));
+    assert!(!help.contains("private project"));
+    let descriptions = [
+        "Create a project configuration template",
+        "Clone or bind and configure a code checkout",
+        "Check workspace configuration and managed files",
+        "Refresh or bootstrap a checkout from project configuration",
+        "Launch the native agent with project and path configuration",
+        "Install the latest AgentCtl release or a selected tag",
+        "List, inspect, clean up, load, or unload workspaces",
+        "Print machine-readable JSON",
+    ];
+    let columns: Vec<_> = descriptions
+        .iter()
+        .map(|description| {
+            help.lines()
+                .find_map(|line| line.find(description))
+                .unwrap()
+        })
+        .collect();
+    assert!(columns.iter().all(|column| *column == columns[0]));
     assert!(!help.contains("--workspace"));
     assert!(!help.contains("agent list|info"));
     for removed in [

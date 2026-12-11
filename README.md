@@ -8,14 +8,14 @@ AgentCtl configures isolated Codex and Claude Code harnesses from a project conf
 
 ## Install or update AgentCtl
 
-The installers fetch the latest published [AgentCtl release](https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest) by default. Run the same command again to update. Pass a tag such as `v1.0.0` to install that release instead.
+The installers fetch the latest published [AgentCtl release](https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest) by default. Run the same command again to update. Pass a tag such as `1.0.0` to install that release instead. AgentCtl release tags use version numbers without a `v` prefix.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
 ```sh
 curl -fL https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest/download/install.sh -o install.sh
 sh install.sh
-sh install.sh v1.0.0
+sh install.sh 1.0.0
 ```
 
 It installs to `~/.local/bin/agentctl` by default. Use `--install-dir DIR` or `AGENTCTL_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
@@ -25,7 +25,7 @@ On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS
 ```powershell
 Invoke-WebRequest https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest/download/install.ps1 -OutFile install.ps1
 ./install.ps1
-./install.ps1 v1.0.0
+./install.ps1 1.0.0
 ```
 
 Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentctl\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
@@ -34,7 +34,7 @@ After the first installation, update from any directory:
 
 ```text
 agentctl upgrade
-agentctl upgrade --tag v1.0.0
+agentctl upgrade --tag 1.0.0
 ```
 
 `upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentctl.exe` after the current process exits. No workspace registration or project configuration is changed.
@@ -70,7 +70,7 @@ agents: [codex, claude-code]
 marketplaces:
   - type: github
     source: organization/marketplace
-    ref: v1.0.0
+    ref: 1.0.0
     agentctl: true
 project:
   repository:
