@@ -30,7 +30,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             }
         }
     }
-    let root = root.unwrap_or(cwd()?);
+    let root = root
+        .or_else(|| selected().ok().map(|workspace| workspace.config_root))
+        .unwrap_or(cwd()?);
     detail(
         args,
         format!(
@@ -49,6 +51,8 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             config.manifest.project.paths.len()
         ),
     );
+    let old = workspace::preview(&config.root)?;
+    let target = target.or_else(|| old.target_root.clone());
     if args.json && target.is_none() {
         return Err(err(2, "JSON setup requires --target PROJECT_REPOSITORY_DIR; interactive prompts cannot be represented in JSON output."));
     }
@@ -56,10 +60,17 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         Some(path) => path,
         None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
     };
+    if let Some(registered) = &old.target_root {
+        if !target.is_dir() || config::canonical(&target)? != *registered {
+            return Err(err(10, format!("Project configuration is already bound to {}. Use that checkout, or remove its stale workspace registration after reviewing it before choosing another target.", registered.display())));
+        }
+    }
     let (target, mut changes) = if dry_run {
         if !target.exists() {
             return Err(err(11, format!("Dry run cannot inspect a checkout that does not exist: {}. Create it first or run setup without --dry-run to clone it.", target.display())));
         }
+        (config::canonical(&target)?, Vec::new())
+    } else if old.target_root.is_some() {
         (config::canonical(&target)?, Vec::new())
     } else {
         project::checkout::ensure_checkout(&target, &config::repository_source(&config)?)?
@@ -68,7 +79,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     if !dry_run && !args.json && console::is_interactive() {
         changes.extend(agentctl::profiles::configure(&config)?);
     }
-    let old = workspace::preview(&config.root)?;
     let (new, link_changes) = workspace::setup(&old, &target, dry_run)?;
     changes.extend(link_changes);
     if dry_run {

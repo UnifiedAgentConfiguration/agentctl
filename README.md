@@ -45,7 +45,7 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 
 1. Run `agentctl init PROJECT_CONFIG_DIR` and fill in the repository source in `project.yaml`. In an interactive terminal, init uses menus for repository type, agents, specification system, and Marketplace registration. Running `agentctl init` without a directory opens a browser to choose where to create the private project.
 2. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` against an existing checkout to preview copies, specification links, and native registration.
-3. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. In an interactive terminal, setup opens a profile selector and saves choices in the private project.
+3. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. In an interactive terminal, setup opens a profile selector and saves choices in the private project. After the checkout is registered, rerunning setup without `--target` reuses it and offers profile selection without cloning again.
 4. Run `agentctl doctor` from the checkout to check for drift.
 5. Run `agentctl update` from the checkout to apply changes from the private project, refresh unpinned Git Marketplaces, or repair missing managed files. Use `agentctl update --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
 

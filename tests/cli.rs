@@ -671,6 +671,45 @@ fn workspace_list_shows_both_paths_and_cleanup_prunes_missing_checkout() {
 }
 
 #[test]
+fn setup_reuses_registered_checkout_and_workspace_info_labels_paths() {
+    let f = Fixture::new(false);
+    f.setup();
+    let repeated = f.json(&f.private, &["--json", "setup"]);
+    assert_eq!(
+        repeated["target"],
+        agentctl::config::canonical(&f.repo)
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert!(repeated["changes"].as_array().unwrap().is_empty());
+    let from_checkout = f.json(&f.repo, &["--json", "setup"]);
+    assert_eq!(from_checkout["target"], repeated["target"]);
+    assert!(from_checkout["changes"].as_array().unwrap().is_empty());
+
+    let other = f._tmp.path().join("other-checkout");
+    assert_eq!(
+        f.run(&f.private, &["setup", "--target", other.to_str().unwrap()])
+            .status
+            .code(),
+        Some(10)
+    );
+    assert!(!other.exists());
+
+    let output = f.run(&f.repo, &["workspace", "info"]);
+    assert!(output.status.success());
+    let info = String::from_utf8_lossy(&output.stdout);
+    let fields = ["Project", "Config Dir", "Repository", "Target Dir", "Paths"];
+    let positions: Vec<_> = fields
+        .iter()
+        .map(|field| info.find(&format!("  {field:<10} ")).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(!info.contains("  Private"));
+    assert!(!info.contains("  Checkout"));
+}
+
+#[test]
 fn workspace_cleanup_prunes_missing_private_project_without_deleting_checkout() {
     let f = Fixture::new(false);
     f.setup();

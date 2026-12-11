@@ -131,20 +131,16 @@ fn workspace(data: &Value) {
     let value = &data["workspace"];
     for (label, key) in [
         ("Project", "projectId"),
-        ("Private", "configRoot"),
-        ("Checkout", "targetRoot"),
+        ("Config Dir", "configRoot"),
         ("Repository", "repositorySource"),
+        ("Target Dir", "targetRoot"),
     ] {
         if let Some(text) = value[key].as_str() {
             format::labeled(label, text, false);
         }
     }
     if let Some(roots) = value["projectRoots"].as_array() {
-        format::labeled(
-            "Project paths",
-            &roots.len().saturating_sub(1).to_string(),
-            false,
-        );
+        format::labeled("Paths", &roots.len().saturating_sub(1).to_string(), false);
     }
     if let Some(agents) = data["agents"].as_array() {
         format::heading("Native agents");

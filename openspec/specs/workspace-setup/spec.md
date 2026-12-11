@@ -10,7 +10,12 @@ Connect one private project to one local Git checkout without copying private in
 
 ### Requirement: Select and validate a code checkout
 
-Setup SHALL read the named project configuration directory or the current directory. With no `--target` in an interactive terminal, it SHALL provide a text directory browser supporting navigation, folder creation, existing checkout selection, and a new checkout directory name. Noninteractive or JSON setup SHALL require `--target`. A missing or empty target SHALL be cloned from `project.repository`; an existing Git worktree SHALL have a matching `origin` and be its root.
+Setup SHALL read the named project configuration directory, the configuration of a workspace selected from the current checkout, or the current directory. When that configuration is already bound to a checkout, setup without `--target` SHALL reuse its recorded target, including in noninteractive and JSON mode. It SHALL not clone a repository for an already bound workspace, and it SHALL reject a different or missing target before any clone. For an unbound configuration, setup without `--target` in an interactive terminal SHALL provide a text directory browser supporting navigation, folder creation, existing checkout selection, and a new checkout directory name. Noninteractive or JSON setup of an unbound configuration SHALL require `--target`. A missing or empty target for an unbound configuration SHALL be cloned from `project.repository`; an existing Git worktree SHALL have a matching `origin` and be its root.
+
+#### Scenario: Repeat setup for a registered workspace
+
+- **WHEN** a project configuration already records an existing checkout and setup runs without `--target`
+- **THEN** setup reuses that checkout without prompting for a target or cloning the repository
 
 #### Scenario: Choose a new checkout folder
 
