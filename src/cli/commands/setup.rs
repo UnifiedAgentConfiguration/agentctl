@@ -1,5 +1,16 @@
 use super::super::*;
 
+fn already_connected(workspace: &workspace::Workspace) -> agentctl::AppError {
+    err(
+        10,
+        format!(
+            "Warning: Workspace '{}' is already connected to {}. Setup was cancelled. Run 'agentctl update' to apply changes.",
+            workspace.project_id,
+            workspace.target_root.as_ref().expect("connected target").display()
+        ),
+    )
+}
+
 pub(crate) fn run(args: &Args) -> Result<i32> {
     let mut root = None;
     let mut target = None;
@@ -33,6 +44,13 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let root = root
         .or_else(|| selected().ok().map(|workspace| workspace.config_root))
         .unwrap_or(cwd()?);
+    if root.is_dir() {
+        if let Some(registered) = workspace::get(&root)? {
+            if registered.target_root.is_some() {
+                return Err(already_connected(&registered));
+            }
+        }
+    }
     detail(
         args,
         format!(
@@ -52,7 +70,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         ),
     );
     let old = workspace::preview(&config.root)?;
-    let target = target.or_else(|| old.target_root.clone());
+    if old.target_root.is_some() {
+        return Err(already_connected(&old));
+    }
     if args.json && target.is_none() {
         return Err(err(2, "JSON setup requires --target PROJECT_REPOSITORY_DIR; interactive prompts cannot be represented in JSON output."));
     }
@@ -60,17 +80,10 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         Some(path) => path,
         None => console::browse_target(&config.root, &config::repository_source(&config)?)?,
     };
-    if let Some(registered) = &old.target_root {
-        if !target.is_dir() || config::canonical(&target)? != *registered {
-            return Err(err(10, format!("Project configuration is already bound to {}. Use that checkout, or remove its stale workspace registration after reviewing it before choosing another target.", registered.display())));
-        }
-    }
     let (target, mut changes) = if dry_run {
         if !target.exists() {
             return Err(err(11, format!("Dry run cannot inspect a checkout that does not exist: {}. Create it first or run setup without --dry-run to clone it.", target.display())));
         }
-        (config::canonical(&target)?, Vec::new())
-    } else if old.target_root.is_some() {
         (config::canonical(&target)?, Vec::new())
     } else {
         project::checkout::ensure_checkout(&target, &config::repository_source(&config)?)?

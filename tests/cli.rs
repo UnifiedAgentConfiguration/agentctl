@@ -104,7 +104,8 @@ impl Fixture {
         let output = self.run(cwd, args);
         assert!(
             output.status.success(),
-            "{}",
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -718,21 +719,30 @@ fn workspace_list_shows_both_paths_and_cleanup_prunes_missing_checkout() {
 }
 
 #[test]
-fn setup_reuses_registered_checkout_and_workspace_info_labels_paths() {
+fn setup_rejects_connected_workspace_before_reading_config_and_workspace_info_labels_paths() {
     let f = Fixture::new(false);
     f.setup();
-    let repeated = f.json(&f.private, &["--json", "setup"]);
-    assert_eq!(
-        repeated["target"],
-        agentctl::config::canonical(&f.repo)
+    let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    fs::write(f.private.join("project.yaml"), "invalid: yaml\n").unwrap();
+    for location in [&f.private, &f.repo] {
+        let repeated = f.run(location, &["--json", "setup"]);
+        assert_eq!(repeated.status.code(), Some(10));
+        let warning: Value = serde_json::from_slice(&repeated.stdout).unwrap();
+        assert!(warning["message"]
+            .as_str()
             .unwrap()
-            .to_str()
+            .contains("Warning: Workspace"));
+        assert!(warning["message"]
+            .as_str()
             .unwrap()
-    );
-    assert!(repeated["changes"].as_array().unwrap().is_empty());
-    let from_checkout = f.json(&f.repo, &["--json", "setup"]);
-    assert_eq!(from_checkout["target"], repeated["target"]);
-    assert!(from_checkout["changes"].as_array().unwrap().is_empty());
+            .contains("agentctl update"));
+    }
+    let human = f.run(&f.private, &["setup"]);
+    assert_eq!(human.status.code(), Some(10));
+    let message = String::from_utf8_lossy(&human.stderr);
+    assert!(message.contains("Warning: Workspace"));
+    assert!(!message.contains("Reading private project configuration"));
+    fs::write(f.private.join("project.yaml"), original).unwrap();
 
     let other = f._tmp.path().join("other-checkout");
     assert_eq!(
@@ -1172,7 +1182,7 @@ fn marketplace_and_project_plugin_use_native_name_and_check_version() {
     assert!(recorded.contains("plugin marketplace add"));
     assert!(recorded.contains("plugin add root-tool@native-market --json"));
     assert_eq!(recorded.matches("plugin marketplace add").count(), 1);
-    f.setup();
+    f.json(&f.private, &["--json", "update"]);
     let started = f.run_loaded(&f.repo.join("frontend"), &["start", "codex", "resume"]);
     assert!(
         started.status.success(),
@@ -1592,13 +1602,19 @@ fn direct_skills_copy_assets_and_compose_nested_instructions() {
     assert!(backend_rule.contains("| core |"));
     assert!(backend_rule.contains("| service | Help with service. | backend | Local: ./skills |"));
     assert!(backend_rule.contains("| review | frontend |"));
-    assert_eq!(f.setup()["changes"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        f.json(&f.private, &["--json", "update"])["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
     fs::write(frontend_skill.join("asset.bin"), [1u8, 0, 255]).unwrap();
     assert_eq!(
         f.run(&f.repo, &["--json", "doctor"]).status.code(),
         Some(17)
     );
-    f.setup();
+    f.json(&f.private, &["--json", "update"]);
     assert_eq!(
         fs::read(f.repo.join("frontend/.agents/skills/review/asset.bin")).unwrap(),
         [1u8, 0, 255]
@@ -1631,7 +1647,7 @@ fn direct_skills_copy_assets_and_compose_nested_instructions() {
         .unwrap()
         .success());
     f.write_manifest(&manifest.replace("      skills:\n        - type: local\n          source: ./skills\n          name: review\n", ""));
-    f.setup();
+    f.json(&f.private, &["--json", "update"]);
     assert!(!f.repo.join("frontend/.agents/skills/review").exists());
     assert!(!fs::read_to_string(nested.join("AGENTS.md"))
         .unwrap()
@@ -1719,7 +1735,7 @@ fn git_skill_uses_cached_commit_offline_and_doctor_checks_remote_head() {
         f.run(&f.repo, &["--json", "doctor"]).status.code(),
         Some(17)
     );
-    f.setup();
+    f.json(&f.private, &["--json", "update"]);
     assert!(fs::read_to_string(copied)
         .unwrap()
         .contains("Updated review."));
@@ -1754,7 +1770,10 @@ fn ambiguous_sources_and_unowned_skill_copies_are_preserved() {
     fs::remove_file(&public).unwrap();
     f.setup();
     fs::write(&public, "public edit").unwrap();
-    assert_eq!(f.run(&f.private, &setup).status.code(), Some(14));
+    assert_eq!(
+        f.run(&f.private, &["--json", "update"]).status.code(),
+        Some(14)
+    );
     assert_eq!(fs::read(&public).unwrap(), b"public edit");
 }
 
