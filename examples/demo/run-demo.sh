@@ -8,7 +8,7 @@ cp -R "$script_dir/private-config" "$demo_root/private-config"
 cp -R "$script_dir/code-repo" "$demo_root/code-repo"
 mkdir -p "$demo_root/home"
 git -C "$demo_root/code-repo" init -q
-git -C "$demo_root/code-repo" remote add origin https://github.com/devforge-example/demo-app.git
+git -C "$demo_root/code-repo" remote add origin https://github.com/UnifiedAgentConfiguration/project-dummy.git
 AGENTCTL_USER_HOME="$demo_root/home" "$repo_root/target/debug/agentctl" setup "$demo_root/private-config" --target "$demo_root/code-repo"
 AGENTCTL_USER_HOME="$demo_root/home" "$repo_root/target/debug/agentctl" --workspace "$demo_root/private-config" doctor
 printf '\nDemo workspace: %s\n' "$demo_root"

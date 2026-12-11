@@ -1,5 +1,7 @@
 # Standalone skills
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Install explicitly selected skills from independent sources into the agent directories of a local checkout.

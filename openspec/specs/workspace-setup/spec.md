@@ -1,5 +1,7 @@
 # Workspace setup
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Connect one private project to one local Git checkout without copying private instructions into the public repository. The CLI syntax is `agentctl setup [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]`.
@@ -24,7 +26,7 @@ Setup SHALL read the named project configuration directory or the current direct
 
 Setup SHALL use `instructions/AGENTS.md` at the private root and `instructions/<path>/AGENTS.md` for each configured path. It SHALL preserve the template bytes and append required, English skill-scope instructions to the checkout copy. The instructions SHALL direct the agent to use only skills from configured root plugins, root standalone skills, and standalone skills selected for the affected path, even if other skills are visible. They SHALL list root plugin IDs and selected standalone skills in allowed tables, and list path-specific skills from other scopes that are not selected here in an excluded table. Plugin-bundled skill names SHALL not be invented when AgentCtl knows only the plugin ID. A scope without an AGENTS template SHALL receive an `AGENTS.md` if it has active standalone skills; the repository root SHALL also receive one if it has configured plugins. Other Markdown templates from each corresponding directory SHALL be copied byte for byte. `CLAUDE.md` is reserved for an import containing only `@AGENTS.md`, generated where Claude Code is configured and AgentCtl writes an `AGENTS.md`. Private templates SHALL remain unchanged.
 
-For OpenSpec, setup SHALL link the private specification directory at `specification.path` at the root and configured paths. Git-local `info/exclude` SHALL use one exact anchored entry for each specification link and each managed skill directory, rather than one entry per skill file. Other managed instruction copies SHALL retain exact file entries. Directory entries SHALL be as narrow as possible so unrelated files under `.agents` or `.claude` are not hidden. Setup SHALL preserve tracked and unowned checkout files, as well as local modifications to managed copies. When migrating a prior workspace, setup MAY replace a legacy symlink whose target still matches recorded ownership.
+For OpenSpec, setup SHALL link the private specification directory at `specification.path` at the root and configured paths. Git-local `info/exclude` SHALL use one exact anchored entry for each specification link and each managed skill directory, rather than one entry per skill file. Other managed instruction copies SHALL retain exact file entries. Directory entries SHALL be as narrow as possible so unrelated files under `.agents` or `.claude` are not hidden. Setup SHALL preserve tracked and unowned checkout files, as well as local modifications to managed copies.
 
 #### Scenario: Update an instruction template
 
@@ -47,7 +49,7 @@ For `specification.type: speckit`, `specification.path` SHALL be `.specify` in t
 
 ### Requirement: Record only machine-local checkout paths
 
-Setup SHALL store canonical absolute private and code paths, the manifest digest, project roots, managed links and copied files, and resolved skill source identities in machine-local workspace state under `~/.agentctl/workspaces/`. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTCTL_USER_HOME` MAY override the user home for isolated runs.
+Setup SHALL store canonical absolute private and code paths, the manifest digest, project roots, managed links and copied files, and resolved skill source identities in machine-local workspace state under `~/.agentctl/workspaces/`. The workspace state SHALL identify schema version `1.0.0`. The private manifest SHALL contain only source references and repository-relative project paths. `AGENTCTL_USER_HOME` MAY override the user home for isolated runs.
 
 #### Scenario: Two developers use one private manifest
 

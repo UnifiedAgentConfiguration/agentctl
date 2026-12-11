@@ -43,8 +43,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "devforge-agentctl"
-version = "0.3.0"
+name = "agentctl"
+version = "1.0.0"
 dependencies = [
  "dirs",
  "fs2",

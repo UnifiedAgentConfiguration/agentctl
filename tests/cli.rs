@@ -64,7 +64,7 @@ impl Fixture {
             private,
             bin,
         };
-        f.write_manifest(&format!("kind: project\napiVersion: devforge@v0.0.1\nid: example\nname: Example Project\nagents: [codex, claude-code]\nmarketplaces: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  environmentVariables:\n    - key: PROJECT_FLAG\n      value: 1\n  specification:\n    path: openspec\n    type: openspec\n    version: 1.15.0\n  paths:{}\n", if modules { "\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n    - path: backend" } else { " []" }));
+        f.write_manifest(&format!("kind: project\napiVersion: uac@v1.0.0\nid: example\nname: Example Project\nagents: [codex, claude-code]\nmarketplaces: []\nproject:\n  repository:\n    type: github\n    source: acme/demo\n    ref: main\n  environmentVariables:\n    - key: PROJECT_FLAG\n      value: 1\n  specification:\n    path: openspec\n    type: openspec\n  paths:{}\n", if modules { "\n    - path: frontend\n      environmentVariables:\n        - key: MODULE_FLAG\n          value: frontend\n    - path: backend" } else { " []" }));
         f
     }
     fn write_manifest(&self, text: &str) {
@@ -90,7 +90,9 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["schemaVersion"], "1.0.0");
+        value
     }
     fn setup(&self) -> Value {
         self.json(
@@ -111,7 +113,7 @@ fn help_groups_commands_and_rejects_removed_entries() {
     let workspaces = help.find("Workspaces").unwrap();
     assert!(configuration < status && status < workspaces);
     assert!(help.contains("workspace <COMMAND>"));
-    assert!(!help.contains("--workspace PRIVATE_DIR"));
+    assert!(!help.contains("--workspace"));
     assert!(!help.contains("agent list|info"));
     for removed in [
         ["status"].as_slice(),
@@ -157,7 +159,7 @@ fn init_creates_commented_template_without_overwriting() {
     assert!(content.contains("kind: project"));
     assert!(!content.contains("organization:"));
     assert!(content.contains("#   plugins: false"));
-    assert!(content.contains("apiVersion: devforge@v0.0.1"));
+    assert!(content.contains("apiVersion: uac@v1.0.0"));
     assert!(content.contains("repository:\n    type: github"));
     assert!(content.contains("source: \"\""));
     assert!(content.contains("plugins: []                  # Optional project-wide plugins"));
@@ -294,42 +296,11 @@ fn yaml_error_reports_file_and_line_in_json() {
     assert_eq!(error["context"]["expected"], "struct Repository");
     assert_eq!(
         error["context"]["file"],
-        fs::canonicalize(f.private.join("project.yaml"))
+        agentctl::config::canonical(&f.private.join("project.yaml"))
             .unwrap()
             .to_str()
             .unwrap()
     );
-}
-
-#[test]
-fn legacy_path_plugin_reports_exact_nested_line_and_migration() {
-    let f = Fixture::new(true);
-    let text = fs::read_to_string(f.private.join("project.yaml"))
-        .unwrap()
-        .replace(
-            "    - path: backend",
-            "    - path: backend\n      plugins:\n        - id: invalid-selector",
-        );
-    let line = text
-        .lines()
-        .position(|line| line.contains("id: invalid-selector"))
-        .unwrap()
-        + 1;
-    f.write_manifest(&text);
-    let output = f.run(
-        &f.private,
-        &["--json", "setup", "--target", f.repo.to_str().unwrap()],
-    );
-    assert_eq!(output.status.code(), Some(11));
-    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(error["context"]["line"], line);
-    assert_eq!(error["context"]["field"], "project.paths[1].plugins[0].id");
-    assert_eq!(error["context"]["found"], "invalid-selector");
-    assert!(error["context"]["help"]
-        .as_str()
-        .unwrap()
-        .contains("project-wide"));
-    assert!(!f.repo.join("AGENTS.md").exists());
 }
 
 #[test]
@@ -366,13 +337,13 @@ fn manifest_accepts_project_plugins_with_native_marketplace_names() {
     let f = Fixture::new(true);
     f.write_manifest(
         r#"kind: project
-apiVersion: devforge@v0.0.1
+apiVersion: uac@v1.0.0
 id: config-project
 name: Config Project
 agents: [codex, claude-code]
 marketplaces:
   - type: local
-    source: ../devforge-marketplace
+    source: ../uac-marketplace
     agentctl: true
     plugins: false
   - type: github
@@ -384,14 +355,13 @@ marketplaces:
 project:
   repository:
     type: remote
-    source: git@github.com:bechte/devforge-example.git
+    source: git@github.com:UnifiedAgentConfiguration/project-example.git
   environmentVariables:
     - key: DISABLE_TELEMETRY
       value: 1
   specification:
     path: openspec
     type: openspec
-    version: 1.15.0
   plugins:
     - id: spring-boot@github-marketplace
       version: "^2.1.0"
@@ -404,7 +374,7 @@ project:
     - path: playwright
 "#,
     );
-    let config = devforge_agentctl::config::load(&f.private).unwrap();
+    let config = agentctl::config::load(&f.private).unwrap();
     assert_eq!(config.manifest.marketplaces.len(), 3);
     assert!(!config.manifest.marketplaces[0].plugins);
     assert!(config.manifest.marketplaces[1].plugins);
@@ -427,7 +397,7 @@ fn removed_organization_and_native_fields_are_rejected() {
         ),
     ] {
         f.write_manifest(&text);
-        let error = devforge_agentctl::config::load(&f.private).unwrap_err();
+        let error = agentctl::config::load(&f.private).unwrap_err();
         assert!(error.message.contains(field), "{}", error.message);
     }
 }
@@ -442,7 +412,7 @@ fn marketplace_must_enable_profiles_or_plugins() {
             "marketplaces:\n  - type: local\n    source: ./market\n    plugins: false",
         );
     f.write_manifest(&manifest);
-    let error = devforge_agentctl::config::load(&f.private).unwrap_err();
+    let error = agentctl::config::load(&f.private).unwrap_err();
     assert!(error.message.contains("Marketplace disables both"));
 }
 
@@ -594,7 +564,10 @@ fn update_reconciles_manifest_changes_without_rebinding_checkout() {
     let update = f.json(&f.repo, &["--json", "update"]);
     assert_eq!(
         update["target"],
-        fs::canonicalize(&f.repo).unwrap().to_str().unwrap()
+        agentctl::config::canonical(&f.repo)
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert!(f.repo.join(".agents/skills/review/SKILL.md").is_file());
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
@@ -633,11 +606,17 @@ fn workspace_list_shows_both_paths_and_cleanup_prunes_missing_checkout() {
     let entry = &listed["workspaces"][0];
     assert_eq!(
         entry["configRoot"],
-        fs::canonicalize(&f.private).unwrap().to_str().unwrap()
+        agentctl::config::canonical(&f.private)
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert_eq!(
         entry["targetRoot"],
-        fs::canonicalize(&f.repo).unwrap().to_str().unwrap()
+        agentctl::config::canonical(&f.repo)
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert_eq!(entry["privateExists"], true);
     assert_eq!(entry["checkoutExists"], true);
@@ -840,7 +819,7 @@ fn start_uses_nearest_project_path_and_project_wide_home() {
     let selected = f.repo.join("frontend");
     let invocation = selected.join("src");
     fs::create_dir(&invocation).unwrap();
-    let hash = devforge_agentctl::runtime::dir_hash(&f.repo).unwrap();
+    let hash = agentctl::runtime::dir_hash(&f.repo).unwrap();
     let codex = f.run(&invocation, &["start", "codex", "resume", "--last"]);
     assert!(
         codex.status.success(),
@@ -1002,7 +981,7 @@ fn doctor_rejects_unexpected_claude_settings() {
     let home = f
         .home
         .join(".agentctl/claude")
-        .join(devforge_agentctl::runtime::dir_hash(&f.repo).unwrap());
+        .join(agentctl::runtime::dir_hash(&f.repo).unwrap());
     fs::write(home.join("settings.json"), r#"{"mcpServers": {}}"#).unwrap();
     let result = f.run(&f.repo, &["--json", "doctor"]);
     assert_eq!(result.status.code(), Some(17));
@@ -1020,18 +999,26 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     let market = f.private.join("market/.agentctl");
     fs::create_dir_all(market.join("agents/codex")).unwrap();
     fs::create_dir_all(market.join("agents/claude-code")).unwrap();
-    fs::write(market.join("config.yaml"), "apiVersion: agentctl.devforge/v1\nprofiles: []\n").unwrap();
+    fs::write(
+        market.join("config.yaml"),
+        "apiVersion: agentctl.uac/v1.0.0\nprofiles: []\n",
+    )
+    .unwrap();
     fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
     fs::write(market.join("agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
     let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentctl: true\n    plugins: false"));
-    let hash = devforge_agentctl::runtime::dir_hash(&f.repo).unwrap();
+    let hash = agentctl::runtime::dir_hash(&f.repo).unwrap();
     let codex = f.home.join(".agentctl/codex").join(&hash);
     let claude = f.home.join(".agentctl/claude").join(&hash);
     fs::create_dir_all(&codex).unwrap();
     fs::create_dir_all(&claude).unwrap();
     fs::write(codex.join("config.toml"), "# local comment\nsandbox_mode = \"read-only\"\nlocal_setting = 42\n[features]\ndaemon_auto_start = true\nlocal_feature = true\n").unwrap();
-    fs::write(claude.join("settings.json"), r#"{"personal":7,"permissions":{"allow":["Write"],"deny":["Bash"]}}"#).unwrap();
+    fs::write(
+        claude.join("settings.json"),
+        r#"{"personal":7,"permissions":{"allow":["Write"],"deny":["Bash"]}}"#,
+    )
+    .unwrap();
     f.setup();
     let codex_settings = fs::read_to_string(codex.join("config.toml")).unwrap();
     assert!(codex_settings.contains("# local comment"));
@@ -1039,23 +1026,48 @@ fn marketplace_agent_defaults_merge_existing_homes_and_update() {
     assert!(codex_settings.contains("local_feature = true"));
     assert!(codex_settings.contains("sandbox_mode = \"workspace-write\""));
     assert!(codex_settings.contains("daemon_auto_start = false"));
-    assert!(codex_settings.contains(&format!("[projects.\"{}\"]", fs::canonicalize(&f.private).unwrap().display())));
-    assert!(codex_settings.contains(&format!("[projects.\"{}\"]", fs::canonicalize(&f.repo).unwrap().display())));
-    let claude_settings: Value = serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
+    let codex_config: toml_edit::DocumentMut = codex_settings.parse().unwrap();
+    for path in [&f.private, &f.repo] {
+        let key = agentctl::config::canonical(path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            codex_config["projects"][key.as_str()]["trust_level"].as_str(),
+            Some("trusted")
+        );
+    }
+    let claude_settings: Value =
+        serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
     assert_eq!(claude_settings["personal"], 7);
     assert_eq!(claude_settings["permissions"]["allow"][0], "Read");
     assert_eq!(claude_settings["permissions"]["deny"][0], "Bash");
-    assert_eq!(claude_settings["project"], fs::canonicalize(&f.repo).unwrap().to_string_lossy().as_ref());
+    assert_eq!(
+        claude_settings["project"],
+        agentctl::config::canonical(&f.repo)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
     let mut local_settings = claude_settings;
     local_settings["addedAfterSetup"] = Value::Bool(true);
-    fs::write(claude.join("settings.json"), serde_json::to_vec(&local_settings).unwrap()).unwrap();
-    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"danger-full-access\"\n").unwrap();
+    fs::write(
+        claude.join("settings.json"),
+        serde_json::to_vec(&local_settings).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        market.join("agents/codex/config.toml"),
+        "sandbox_mode = \"danger-full-access\"\n",
+    )
+    .unwrap();
     f.json(&f.repo, &["--json", "update"]);
     let updated = fs::read_to_string(codex.join("config.toml")).unwrap();
     assert!(updated.contains("sandbox_mode = \"danger-full-access\""));
     assert!(updated.contains("local_setting = 42"));
-    let updated_claude: Value = serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
+    let updated_claude: Value =
+        serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
     assert_eq!(updated_claude["addedAfterSetup"], true);
 }
 
@@ -1064,16 +1076,30 @@ fn invalid_marketplace_defaults_leave_local_config_intact() {
     let f = Fixture::new(false);
     let market = f.private.join("market/.agentctl");
     fs::create_dir_all(market.join("agents/codex")).unwrap();
-    fs::write(market.join("config.yaml"), "apiVersion: agentctl.devforge/v1\nprofiles: []\n").unwrap();
-    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = [\n").unwrap();
+    fs::write(
+        market.join("config.yaml"),
+        "apiVersion: agentctl.uac/v1.0.0\nprofiles: []\n",
+    )
+    .unwrap();
+    fs::write(
+        market.join("agents/codex/config.toml"),
+        "sandbox_mode = [\n",
+    )
+    .unwrap();
     let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
     f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentctl: true\n    plugins: false"));
-    let codex = f.home.join(".agentctl/codex").join(devforge_agentctl::runtime::dir_hash(&f.repo).unwrap());
+    let codex = f
+        .home
+        .join(".agentctl/codex")
+        .join(agentctl::runtime::dir_hash(&f.repo).unwrap());
     fs::create_dir_all(&codex).unwrap();
     fs::write(codex.join("config.toml"), "sandbox_mode = \"read-only\"\n").unwrap();
     let output = f.run(&f.private, &["setup", "--target", f.repo.to_str().unwrap()]);
     assert!(!output.status.success());
-    assert_eq!(fs::read_to_string(codex.join("config.toml")).unwrap(), "sandbox_mode = \"read-only\"\n");
+    assert_eq!(
+        fs::read_to_string(codex.join("config.toml")).unwrap(),
+        "sandbox_mode = \"read-only\"\n"
+    );
 }
 
 #[cfg(unix)]
@@ -1161,7 +1187,6 @@ fn setup_can_clone_a_local_git_url_into_new_target() {
     assert!(target.join("AGENTS.md").exists());
 }
 
-#[cfg(unix)]
 fn create_skill(path: &Path, name: &str, body: &str) {
     fs::create_dir_all(path).unwrap();
     fs::write(
@@ -1171,7 +1196,6 @@ fn create_skill(path: &Path, name: &str, body: &str) {
     .unwrap();
 }
 
-#[cfg(unix)]
 fn manifest_text(f: &Fixture) -> String {
     fs::read_to_string(f.private.join("project.yaml")).unwrap()
 }
@@ -1420,58 +1444,6 @@ fn ambiguous_sources_and_unowned_skill_copies_are_preserved() {
 }
 
 #[cfg(unix)]
-#[test]
-fn setup_migrates_owned_legacy_links_and_preserves_old_home() {
-    use std::os::unix::fs::symlink;
-    let f = Fixture::new(true);
-    let skill = f.private.join("skills/review");
-    create_skill(&skill, "review", "Review.");
-    f.write_manifest(&manifest_text(&f).replace(
-        "  paths:",
-        "  skills:\n    - type: local\n      source: ./skills\n      name: review\n  paths:",
-    ));
-    f.setup();
-    let config_root = fs::canonicalize(&f.private).unwrap();
-    let root = fs::canonicalize(&f.repo).unwrap();
-    let key = devforge_agentctl::workspace::id(&config_root).unwrap();
-    let state = f
-        .home
-        .join(".agentctl/workspaces")
-        .join(key)
-        .join("workspace.json");
-    let mut previous: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-    let root_template = config_root.join("instructions/AGENTS.md");
-    let linked_skill = root.join(".agents/skills/review");
-    let linked_agents = root.join("AGENTS.md");
-    fs::remove_file(&linked_agents).unwrap();
-    fs::remove_dir_all(&linked_skill).unwrap();
-    symlink(&root_template, &linked_agents).unwrap();
-    symlink(&skill, &linked_skill).unwrap();
-    let links = previous["links"].as_array_mut().unwrap();
-    links.push(serde_json::json!({"source": root_template, "target": linked_agents, "directory": false, "relative": "AGENTS.md"}));
-    links.push(serde_json::json!({"source": skill, "target": linked_skill, "directory": true, "relative": ".agents/skills/review"}));
-    previous["copies"].as_array_mut().unwrap().retain(|file| {
-        let path = Path::new(file["path"].as_str().unwrap());
-        path != linked_agents && !path.starts_with(&linked_skill)
-    });
-    fs::write(state, serde_json::to_vec_pretty(&previous).unwrap()).unwrap();
-    let legacy_home = f
-        .home
-        .join(".agentctl/codex")
-        .join(devforge_agentctl::runtime::dir_hash(&root.join("frontend")).unwrap());
-    fs::create_dir_all(&legacy_home).unwrap();
-    fs::write(legacy_home.join("session.json"), "legacy session").unwrap();
-    f.setup();
-    assert!(fs::symlink_metadata(linked_agents).unwrap().is_file());
-    assert!(fs::symlink_metadata(linked_skill).unwrap().is_dir());
-    assert_eq!(
-        fs::read(legacy_home.join("session.json")).unwrap(),
-        b"legacy session"
-    );
-    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
-}
-
-#[cfg(unix)]
 fn profile_fixture() -> Fixture {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
@@ -1485,7 +1457,7 @@ fn profile_fixture() -> Fixture {
     .unwrap();
     fs::write(
         f.private.join("market/.agentctl/config.yaml"),
-        "apiVersion: agentctl.devforge/v1\nprofiles: [java]\n",
+        "apiVersion: agentctl.uac/v1.0.0\nprofiles: [java]\n",
     )
     .unwrap();
     fs::write(profile.join("profile.yaml"), "id: java\nname: Java\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTCTL_PROFILE_ROOT/scripts/context.sh\"'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n").unwrap();
@@ -1563,6 +1535,21 @@ fn forced_marketplace_profile_installs_snippet_and_hooks() {
         .private
         .join("market/.agentctl/profiles/java/profile.yaml");
     let original = fs::read_to_string(&profile_file).unwrap();
+    fs::write(
+        &profile_file,
+        original.replace("command: 'exit 0'", "command: 'exit 7'"),
+    )
+    .unwrap();
+    f.json(&f.repo, &["--json", "update"]);
+    assert_eq!(
+        Command::new(&hook)
+            .current_dir(&f.repo)
+            .env("PATH", &paths)
+            .status()
+            .unwrap()
+            .code(),
+        Some(7)
+    );
     let expanded = original.replace(
         "gitHooks:\n",
         "  - id: forced-update\n    event: PostToolUse\n    command: 'printf updated'\ngitHooks:\n",
@@ -1608,7 +1595,7 @@ fn optional_profile_new_hook_waits_for_private_selection() {
         );
     fs::write(&file, &original).unwrap();
     fs::create_dir_all(f.private.join(".agentctl")).unwrap();
-    fs::write(f.private.join(".agentctl/selections.yaml"), "apiVersion: agentctl.devforge/v1\nselections:\n  - marketplace: market\n    profile: java\n    scope: frontend\n    hooks: [ai:context]\n").unwrap();
+    fs::write(f.private.join(".agentctl/selections.yaml"), "apiVersion: agentctl.uac/v1.0.0\nselections:\n  - marketplace: market\n    profile: java\n    scope: frontend\n    hooks: [ai:context]\n").unwrap();
     f.json(
         &f.private,
         &["--json", "update", "--target", f.repo.to_str().unwrap()],

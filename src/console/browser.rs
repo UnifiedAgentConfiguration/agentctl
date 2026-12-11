@@ -44,7 +44,8 @@ pub fn browse_private(start: &Path) -> Result<PathBuf> {
             1 => return Ok(current),
             2 => {
                 let name = ask("Private project folder name: ")?;
-                let relative = crate::config::safe_relative(&name, "project configuration folder name")?;
+                let relative =
+                    crate::config::safe_relative(&name, "project configuration folder name")?;
                 if relative.components().count() != 1 || name == "." {
                     return Err(err(2, "Enter one directory name without '/' or '..'."));
                 }

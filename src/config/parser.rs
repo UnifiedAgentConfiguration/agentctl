@@ -216,13 +216,13 @@ pub fn load(root: &Path) -> Result<Config> {
             "Set kind: project in project.yaml.",
         ));
     }
-    if manifest.api_version != "devforge@v0.0.1" {
+    if manifest.api_version != "uac@v1.0.0" {
         return Err(diagnostic.issue(
             "apiVersion",
             &manifest.api_version,
-            "devforge@v0.0.1",
+            "uac@v1.0.0",
             "project.yaml has an unsupported apiVersion",
-            "Set apiVersion: devforge@v0.0.1 in project.yaml.",
+            "Set apiVersion: uac@v1.0.0 in project.yaml.",
         ));
     }
     if manifest.id.trim().is_empty() {
@@ -519,26 +519,6 @@ pub fn load(root: &Path) -> Result<Config> {
             &format!("{prefix}.environmentVariables"),
             &diagnostic,
         )?;
-        if let Some(plugins) = &project_path.plugins {
-            let item = plugins.as_sequence().and_then(|entries| entries.first());
-            let id = item
-                .and_then(|entry| entry.get("id"))
-                .and_then(serde_yaml::Value::as_str);
-            let field = if id.is_some() {
-                format!("{prefix}.plugins[0].id")
-            } else if item.is_some() {
-                format!("{prefix}.plugins[0]")
-            } else {
-                format!("{prefix}.plugins")
-            };
-            return Err(diagnostic.issue(
-                &field,
-                id.unwrap_or("plugins"),
-                "project.plugins for project-wide plugins",
-                "Path-scoped plugins are no longer supported.",
-                "Remove this path entry. Moving the plugin to project.plugins makes it project-wide for every start. Use Skill Profiles or standalone skills for path-specific guidance.",
-            ));
-        }
         validate_skills(&project_path.skills, &prefix, &diagnostic)?;
     }
     let spec_path = &manifest.project.specification.path;

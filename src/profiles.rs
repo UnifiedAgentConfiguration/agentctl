@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const VERSION: &str = "agentctl.devforge/v1";
+const VERSION: &str = "agentctl.uac/v1.0.0";
 const AI_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -402,7 +402,7 @@ pub fn configure(config: &Config) -> Result<Vec<String>> {
             .collect::<Vec<_>>();
         let chosen = crate::console::select_with_defaults(
             &format!(
-                "Profiles for {}",
+                "Conformance profiles for {}",
                 if scope == "." {
                     "repository root"
                 } else {

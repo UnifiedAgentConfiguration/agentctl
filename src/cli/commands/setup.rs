@@ -49,9 +49,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             config.manifest.project.paths.len()
         ),
     );
-    if let Some(version) = &config.manifest.project.specification.version {
-        detail(args, format!("Specification version {version} is recorded but tool-version installation is not implemented yet."));
-    }
     if args.json && target.is_none() {
         return Err(err(2, "JSON setup requires --target PROJECT_REPOSITORY_DIR; interactive prompts cannot be represented in JSON output."));
     }
@@ -69,7 +66,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     };
     detail(args, format!("Using code checkout {}", target.display()));
     if !dry_run && !args.json && console::is_interactive() {
-        changes.extend(devforge_agentctl::profiles::configure(&config)?);
+        changes.extend(agentctl::profiles::configure(&config)?);
     }
     let old = workspace::preview(&config.root)?;
     let (new, link_changes) = workspace::setup(&old, &target, dry_run)?;
@@ -87,8 +84,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 target.display(),
             ));
         }
-        for entry in config.manifest.marketplaces.iter().filter(|entry| entry.agentctl) {
-            changes.push(format!("Would merge agent defaults from Marketplace '{}' into local agent homes", entry.source));
+        for entry in config
+            .manifest
+            .marketplaces
+            .iter()
+            .filter(|entry| entry.agentctl)
+        {
+            changes.push(format!(
+                "Would merge agent defaults from Marketplace '{}' into local agent homes",
+                entry.source
+            ));
         }
         for plugin in &config.manifest.project.plugins {
             changes.push(format!(

@@ -79,7 +79,9 @@ pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
     };
     if !default_keys.is_empty() {
         let settings = path.join("settings.json");
-        if !settings.exists() { return true; }
+        if !settings.exists() {
+            return true;
+        }
         return fs::read(settings)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -87,10 +89,18 @@ pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
     }
     if marketplaces(config, "claude").is_empty() {
         let settings = path.join("settings.json");
-        if !settings.exists() { return true; }
-        let Ok(bytes) = fs::read(settings) else { return false; };
-        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return false; };
-        value.as_object().is_some_and(|object| object.keys().all(|key| default_keys.contains(key)))
+        if !settings.exists() {
+            return true;
+        }
+        let Ok(bytes) = fs::read(settings) else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return false;
+        };
+        value
+            .as_object()
+            .is_some_and(|object| object.keys().all(|key| default_keys.contains(key)))
     } else {
         let settings = path.join("settings.json");
         if !settings.exists() {
@@ -137,7 +147,9 @@ pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
             .collect();
         value.as_object().is_some_and(|object| {
             object.iter().all(|(key, value)| {
-                if default_keys.contains(key) { return true; }
+                if default_keys.contains(key) {
+                    return true;
+                }
                 let allowed = if key == "extraKnownMarketplaces" {
                     &allowed_markets
                 } else if key == "enabledPlugins" && expected_plugins > 0 {

@@ -1,5 +1,5 @@
 use super::super::*;
-use devforge_agentctl::config::Config;
+use agentctl::config::Config;
 use std::collections::BTreeMap;
 use std::path::Path;
 

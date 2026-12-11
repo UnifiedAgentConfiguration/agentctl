@@ -1,6 +1,8 @@
-# DevForge AgentCtl OpenSpec
+# agentctl OpenSpec
 
-`config.yaml` selects the `spec-driven` schema. The current supported behavior is in `specs/<capability>/spec.md`. The archived [design](changes/archive/2026-12-09-modular-rust-agentctl/design.md) explains the Rust module boundaries.
+**Contract version:** 1.0.0
+
+`config.yaml` selects the `spec-driven` schema. The supported behavior is in `specs/<capability>/spec.md`.
 
 ## Capabilities
 
@@ -9,6 +11,7 @@
 - [Workspace setup](specs/workspace-setup/spec.md)
 - [Agent start](specs/agent-start/spec.md)
 - [Marketplaces and plugins](specs/marketplaces-and-plugins/spec.md)
+- [Marketplace profiles](specs/marketplace-profiles/spec.md)
 - [Standalone skills](specs/standalone-skills/spec.md)
 - [Diagnostics and output](specs/diagnostics-and-output/spec.md)
 

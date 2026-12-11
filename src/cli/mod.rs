@@ -1,6 +1,4 @@
-use devforge_agentctl::{
-    config, console, err, find_executable, project, runtime, workspace, Result,
-};
+use agentctl::{config, console, err, find_executable, project, runtime, workspace, Result};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -11,15 +9,15 @@ struct Args {
 }
 
 fn print_help() {
-    use devforge_agentctl::console::format::{self, Tone};
+    use agentctl::console::format::{self, Tone};
     fn command(name: &str, description: &str) {
-        use devforge_agentctl::console::format::{self, Tone};
+        use agentctl::console::format::{self, Tone};
         println!(
             "  {} {description}",
             format::paint(&format!("{name:<36}"), Tone::Info, false)
         );
     }
-    format::heading("DevForge AgentCtl");
+    format::heading("agentctl");
     println!("  Configure private projects and launch isolated coding agents.");
     format::heading("Usage");
     println!(
@@ -27,7 +25,10 @@ fn print_help() {
         format::paint("agentctl [OPTIONS] <COMMAND>", Tone::Info, false)
     );
     format::heading("Project Configuration");
-    command("init [PROJECT_CONFIG_DIR]", "Create a private project template");
+    command(
+        "init [PROJECT_CONFIG_DIR]",
+        "Create a private project template",
+    );
     command(
         "setup [PROJECT_CONFIG_DIR] [--target DIR]",
         "Clone or bind and configure a code checkout",
@@ -147,7 +148,7 @@ fn run(args: &Args) -> Result<i32> {
         "doctor" => commands::doctor::run(args),
         "workspace" => commands::workspace::run(args),
         "_profile-hook" if args.command.len() >= 2 => {
-            devforge_agentctl::profiles::execute(&args.command[1], &args.command[2..])
+            agentctl::profiles::execute(&args.command[1], &args.command[2..])
         }
         cmd => Err(err(
             2,

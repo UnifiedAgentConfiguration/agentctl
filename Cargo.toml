@@ -1,9 +1,9 @@
 [package]
-name = "devforge-agentctl"
-version = "0.3.0"
+name = "agentctl"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Native DevForge managed agent workspace CLI"
+description = "CLI for Unified Agent Configuration workspaces"
 
 [[bin]]
 name = "agentctl"

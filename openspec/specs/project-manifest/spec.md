@@ -1,5 +1,7 @@
 # Private project manifest
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Define the `project.yaml` contract. The private repository contains portable relative project paths and source references; the developer's checkout path is stored locally by setup.
@@ -8,7 +10,7 @@ Define the `project.yaml` contract. The private repository contains portable rel
 
 ### Requirement: Parse the current project shape
 
-AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, project-wide `plugins`, `skills`, and optional `paths`. Each path MAY add `environmentVariables` and `skills`. Unknown fields and invalid values SHALL be rejected with a correction.
+AgentCtl SHALL accept `kind: project`, `apiVersion: uac@v1.0.0`, nonempty `id` and `name`, one or both agents (`codex`, `claude-code`), optional `marketplaces`, and a `project` with `repository`, `specification`, optional `environmentVariables`, project-wide `plugins`, `skills`, and optional `paths`. Each path MAY add `environmentVariables` and `skills`. Unknown fields and invalid values SHALL be rejected with a correction.
 
 #### Scenario: Root project
 
@@ -24,11 +26,6 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `
 
 - **WHEN** `project.plugins` declares `spring-boot@team-catalog`
 - **THEN** setup installs it once in the managed agent home shared by all starts in that repository
-
-#### Scenario: Legacy path plugin
-
-- **WHEN** `project.paths[0].plugins` is present and nonempty
-- **THEN** validation rejects it with a migration message and does not widen its scope silently
 
 ### Requirement: Accept explicit Git and marketplace sources
 
@@ -50,15 +47,6 @@ Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitt
 - **WHEN** a project plugin uses `frontend-react@team-market` but the configured sources register another native name
 - **THEN** setup fails and names the plugin, missing native name, and names that were registered
 
-### Requirement: Keep the unimplemented specification version explicit
-
-`project.specification.version` MAY be recorded. AgentCtl SHALL report that specification-tool version installation is not implemented. It SHALL NOT silently affect setup.
-
-#### Scenario: Manifest declares a specification version
-
-- **WHEN** setup reads `project.specification.version`
-- **THEN** it reports the version's current informational status
-
 ### Requirement: Manifest example
 
 The following is a representative manifest. `git@https://...` is intentionally excluded because it is not a Git URL.
@@ -70,13 +58,13 @@ The following is a representative manifest. `git@https://...` is intentionally e
 
 ```yaml
 kind: project
-apiVersion: devforge@v0.0.1
+apiVersion: uac@v1.0.0
 id: config-project
 name: Config Project
 agents: [codex, claude-code]
 marketplaces:
   - type: local
-    source: ../devforge-marketplace
+    source: ../uac-marketplace
     agentctl: true
     plugins: false
   - type: github
@@ -88,14 +76,13 @@ marketplaces:
 project:
   repository:
     type: remote
-    source: git@github.com:bechte/devforge-example.git
+    source: git@github.com:UnifiedAgentConfiguration/project-example.git
   environmentVariables:
     - key: DISABLE_TELEMETRY
       value: 1
   specification:
     path: openspec
     type: openspec
-    version: 1.15.0
   plugins:
     - id: spring-boot@github-marketplace
       version: "^2.1.0"

@@ -1,14 +1,16 @@
-# Marketplace technology profiles
+# Marketplace conformance profiles
+
+**Contract version:** 1.0.0
 
 ## Purpose
 
-An explicitly opted-in Marketplace may publish reusable technology instructions and hooks. The project lead chooses optional profiles once in a terminal interface. The private project repository records those choices for every developer.
+An explicitly opted-in Marketplace may publish conformance profiles containing technology conventions, agent settings, and hook-based policy checks. A central team or a project team can maintain the Marketplace. The project lead chooses optional profiles once in a terminal interface; the project configuration records those choices for every developer.
 
 ## Requirements
 
 ### Requirement: Load an opted-in Marketplace catalog
 
-AgentCtl SHALL load `.agentctl/config.yaml` from a Marketplace only when its `project.yaml` entry sets `agentctl: true`. It SHALL accept `local`, `github`, and `remote` Marketplace sources. The catalog SHALL use `apiVersion: agentctl.devforge/v1` and list profile IDs. Each ID SHALL resolve to `.agentctl/profiles/<id>/profile.yaml` inside the source. Files and declared assets MUST NOT escape the Marketplace root.
+AgentCtl SHALL load `.agentctl/config.yaml` from a Marketplace only when its `project.yaml` entry sets `agentctl: true`. It SHALL accept `local`, `github`, and `remote` Marketplace sources. The catalog SHALL use `apiVersion: agentctl.uac/v1.0.0` and list profile IDs. Each ID SHALL resolve to `.agentctl/profiles/<id>/profile.yaml` inside the source. Files and declared assets MUST NOT escape the Marketplace root.
 
 Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY set `plugins: false`. A Marketplace entry SHALL enable at least one of plugin registration or profile loading. Organization-wide settings SHALL be provided through a Marketplace with `agentctl: true` and forced profiles, without a separate `organization` manifest field.
 
@@ -22,7 +24,7 @@ A profile SHALL declare a matching `id`, a nonempty `name`, and `activation: for
 
 ### Requirement: Persist the project lead's choices
 
-Interactive setup SHALL offer optional profiles at each eligible scope and each of their hook IDs. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.devforge/v1`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Update SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until setup records its ID. Forced profile hooks SHALL be applied on update.
+Interactive setup SHALL offer optional profiles at each eligible scope and each of their hook IDs. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.uac/v1.0.0`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Update SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until setup records its ID. Forced profile hooks SHALL be applied on update.
 
 ### Requirement: Compose instructions and assets
 
@@ -31,6 +33,8 @@ A profile MAY contain `AGENTS.md`, which AgentCtl SHALL append to the managed `A
 ### Requirement: Install AI and Git hooks
 
 AgentCtl SHALL accept AI events `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`. AgentCtl SHALL generate native Codex and Claude Code hook configuration for declared agents. Path hooks SHALL run only when the agent process working directory is within the selected path. AgentCtl SHALL accept Git events `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`, `pre-push`, `post-checkout`, `post-merge`, and `pre-merge-commit`. It SHALL install a worktree-specific Git hook path without overwriting an unrelated existing hook configuration.
+
+Policy hook commands SHALL run through AgentCtl's hook wrapper and return their exit status. A failing Git hook SHALL stop the corresponding Git operation. AI hook decisions SHALL follow the native agent's supported event and exit semantics. `doctor` SHALL check that managed hook files match the selected profiles; it SHALL NOT claim to have executed every policy check.
 
 ### Requirement: Bootstrap through update
 

@@ -1,5 +1,7 @@
 # Diagnostics and output
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Make setup, update, start, and state inspection understandable and actionable in English. The inspection commands are `doctor` and `workspace list|info|cleanup`.
@@ -42,11 +44,6 @@ A human-readable configuration error SHALL begin with `Project configuration err
 - **WHEN** `project.repository.source` contains `git@https://host/path`
 - **THEN** the error names `project.repository.source`, its line in `project.yaml`, a valid Git source form, the invalid value, and a fix
 
-#### Scenario: Legacy plugin in the second project path
-
-- **WHEN** `project.paths[1].plugins[0].id` is declared
-- **THEN** the error points to that plugin entry's line and explains the project-wide migration
-
 ### Requirement: Diagnose workspace drift
 
 `doctor` SHALL check the manifest digest, code origin, configured project roots, managed links and generated files, local Git exclusions, Marketplace state, project-wide plugin state, resolved standalone skill identities, copied skill assets, generated instructions, and managed Claude settings. It SHALL exit 0 when valid and 17 on drift. A failing check SHALL identify what to repair. Configuration errors such as an ambiguous or conflicting skill name SHALL identify the specific manifest field.
@@ -72,7 +69,7 @@ A human-readable configuration error SHALL begin with `Project configuration err
 
 ### Requirement: Support machine-readable inspection
 
-`--json` SHALL emit AgentCtl JSON output with schema version 3 for AgentCtl commands. Native `start` output SHALL remain the native agent's output and native exit status.
+`--json` SHALL emit AgentCtl JSON output with schema version `1.0.0` for AgentCtl commands. Native `start` output SHALL remain the native agent's output and native exit status.
 
 #### Scenario: Inspect a workspace in automation
 
@@ -114,7 +111,7 @@ AgentCtl SHALL provide shell initializers for bash, zsh, and PowerShell. `worksp
 
 ### Requirement: Keep the supported scope explicit
 
-One private configuration binds one code repository. Organization-wide profile settings come from declared AgentCtl Marketplaces. AgentCtl does not install a specification-tool version or materialize Spec Kit files in the code repository. Native marketplace and plugin commands may require network access, authentication, or native confirmation. Windows symlinks require OS permission.
+One project configuration binds one code repository. Shared conformance profiles and policy hooks come from declared AgentCtl Marketplaces. Spec Kit files remain in the project configuration directory. Native marketplace and plugin commands may require network access, authentication, or native confirmation. Windows symlinks require OS permission.
 
 AgentCtl SHALL distinguish configuration enforcement from model behavior. It SHALL NOT claim that standalone skill selection, `AGENTS.md`, or descriptions provide a hard path boundary. A separately constrained process or environment is required for hard isolation. Machine-wide personal skills discovered by a native agent SHALL not be reported as project-selected or governed merely because AgentCtl uses a managed agent home.
 

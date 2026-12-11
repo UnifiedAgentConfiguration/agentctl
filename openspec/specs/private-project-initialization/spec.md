@@ -1,5 +1,7 @@
 # Private project initialization
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Create an editable private project configuration with shared instructions and a chosen specification system. The CLI syntax is `agentctl init [PROJECT_CONFIG_DIR]`; the current directory is the default.

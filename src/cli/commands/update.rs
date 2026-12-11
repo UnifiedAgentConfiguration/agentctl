@@ -79,8 +79,16 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 target.display()
             ));
         }
-        for marketplace in config.manifest.marketplaces.iter().filter(|entry| entry.agentctl) {
-            changes.push(format!("Would merge agent defaults from Marketplace '{}' into local agent homes", marketplace.source));
+        for marketplace in config
+            .manifest
+            .marketplaces
+            .iter()
+            .filter(|entry| entry.agentctl)
+        {
+            changes.push(format!(
+                "Would merge agent defaults from Marketplace '{}' into local agent homes",
+                marketplace.source
+            ));
         }
         for plugin in &config.manifest.project.plugins {
             changes.push(format!(

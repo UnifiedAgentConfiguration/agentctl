@@ -48,7 +48,7 @@ jobs:
           path: target/release/agentctl${{ matrix.extension }}
           if-no-files-found: error
       - name: Prepare release assets
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           mkdir -p dist
@@ -60,14 +60,14 @@ jobs:
             sha256sum "dist/$asset" > "dist/$asset.sha256"
           fi
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         with:
           name: release-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -86,6 +86,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
+          mkdir -p dist
           cp install.sh install.ps1 dist/
           for target in \
             aarch64-apple-darwin x86_64-apple-darwin \

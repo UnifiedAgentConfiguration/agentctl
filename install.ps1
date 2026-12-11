@@ -1,6 +1,6 @@
 <#
 Install or update AgentCtl from a GitHub Release in Windows PowerShell or PowerShell 7.
-Examples: ./install.ps1 ; ./install.ps1 v0.3.0 ; ./install.ps1 -Tag v0.3.0
+Examples: ./install.ps1 ; ./install.ps1 v1.0.0 ; ./install.ps1 -Tag v1.0.0
 #>
 param(
     [Parameter(Position = 0)] [string] $Tag = 'latest',
@@ -35,7 +35,7 @@ $asset = "agentctl-$architecture-$platform$extension"
 
 if (-not $InstallDir) {
     $InstallDir = if ($windows) {
-        Join-Path $env:LOCALAPPDATA 'Programs\DevForge\bin'
+        Join-Path $env:LOCALAPPDATA 'Programs\agentctl\bin'
     } else {
         Join-Path $HOME '.local/bin'
     }
@@ -43,7 +43,7 @@ if (-not $InstallDir) {
 $releaseRoot = if ($env:AGENTCTL_RELEASE_BASE_URL) {
     $env:AGENTCTL_RELEASE_BASE_URL.TrimEnd('/')
 } else {
-    'https://github.com/bechte/devforge-agentctl/releases'
+    'https://github.com/UnifiedAgentConfiguration/agentctl/releases'
 }
 $releaseUrl = if ($Tag -eq 'latest') { "$releaseRoot/latest/download" } else { "$releaseRoot/download/$Tag" }
 $token = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
@@ -58,9 +58,9 @@ try {
     if ($token -and -not $env:AGENTCTL_RELEASE_BASE_URL) {
         $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
         $api = if ($Tag -eq 'latest') {
-            'https://api.github.com/repos/bechte/devforge-agentctl/releases/latest'
+            'https://api.github.com/repos/UnifiedAgentConfiguration/agentctl/releases/latest'
         } else {
-            "https://api.github.com/repos/bechte/devforge-agentctl/releases/tags/$Tag"
+            "https://api.github.com/repos/UnifiedAgentConfiguration/agentctl/releases/tags/$Tag"
         }
         $release = Invoke-RestMethod -Uri $api -Headers $headers
         $binaryAsset = $release.assets | Where-Object name -eq $asset | Select-Object -First 1

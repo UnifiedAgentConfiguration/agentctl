@@ -83,7 +83,6 @@ pub struct Specification {
     pub path: String,
     #[serde(rename = "type")]
     pub system: SpecSystem,
-    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -99,19 +98,8 @@ pub struct ProjectPath {
     pub path: String,
     #[serde(rename = "environmentVariables", default)]
     pub environment_variables: Vec<EnvVar>,
-    #[serde(default, deserialize_with = "present_value")]
-    pub(crate) plugins: Option<serde_yaml::Value>,
     #[serde(default)]
     pub skills: Vec<SkillDeclaration>,
-}
-
-fn present_value<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<serde_yaml::Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    serde_yaml::Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]

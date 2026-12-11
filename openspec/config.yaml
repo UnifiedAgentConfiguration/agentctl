@@ -1,12 +1,12 @@
 schema: spec-driven
 context: |
-  DevForge AgentCtl is a Rust CLI for private project configuration,
+  agentctl is a Rust CLI for private project configuration,
   local Git checkout setup, and isolated Codex/Claude execution.
-  The current manifest API is devforge@v0.0.1. The behavior in
+  The current manifest API is uac@v1.0.0. The behavior in
   openspec/specs is the supported contract.
 rules:
   specs:
     - Describe observable behavior with requirements and WHEN/THEN scenarios.
     - Keep requirements limited to named AgentCtl capabilities; do not infer roadmap features.
   design:
-    - Keep command orchestration, terminal input, manifest parsing, project setup, workspace state, and native agent runtime separate.
+    - Keep command handling, terminal input, manifest parsing, project setup, workspace state, and native agent runtime separate.

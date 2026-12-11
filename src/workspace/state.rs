@@ -69,7 +69,7 @@ impl CopyRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
-    pub schema_version: u32,
+    pub schema_version: String,
     pub id: String,
     pub config_root: PathBuf,
     pub project_id: String,
@@ -238,7 +238,7 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         return Ok(existing);
     }
     let workspace = Workspace {
-        schema_version: 2,
+        schema_version: "1.0.0".into(),
         id: id(&config.root)?,
         config_root: config.root.clone(),
         project_id: config.manifest.id.clone(),
@@ -281,7 +281,7 @@ pub fn get(root: &Path) -> Result<Option<Workspace>> {
         &fs::read(path).map_err(|e| err(10, format!("Cannot read workspace: {e}")))?,
     )
     .map_err(|e| err(10, format!("Invalid workspace state: {e}")))?;
-    if workspace.schema_version != 2 || workspace.config_root != root {
+    if workspace.schema_version != "1.0.0" || workspace.config_root != root {
         return Err(err(10, "Workspace state identity does not match"));
     }
     Ok(Some(workspace))
@@ -300,7 +300,9 @@ pub fn list() -> Result<Vec<Workspace>> {
             .join("workspace.json");
         if let Ok(bytes) = fs::read(path) {
             if let Ok(workspace) = serde_json::from_slice::<Workspace>(&bytes) {
-                if workspace.schema_version == 2 && workspace.id == id(&workspace.config_root)? {
+                if workspace.schema_version == "1.0.0"
+                    && workspace.id == id(&workspace.config_root)?
+                {
                     values.push(workspace);
                 }
             }

@@ -1,4 +1,4 @@
-use devforge_agentctl::{console, workspace::Workspace, Result};
+use agentctl::{console, workspace::Workspace, Result};
 
 pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
     let rows = entries

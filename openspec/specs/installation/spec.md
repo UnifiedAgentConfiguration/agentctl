@@ -1,5 +1,7 @@
 # AgentCtl installation
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Install or update the AgentCtl CLI from published GitHub releases across supported operating systems.
@@ -12,7 +14,7 @@ The POSIX and PowerShell installers SHALL install the latest published release b
 
 #### Scenario: Install a pinned release
 
-- **WHEN** a user passes `v0.3.0`
+- **WHEN** a user passes `v1.0.0`
 - **THEN** the installer downloads assets from that release rather than the latest release
 
 ### Requirement: Verify before replacement
@@ -43,5 +45,5 @@ The POSIX installer SHALL detect bash or zsh from the user's shell and add the i
 
 #### Scenario: Upgrade to a pinned version
 
-- **WHEN** a user runs `agentctl upgrade --tag v0.3.0`
-- **THEN** AgentCtl runs the installer for the `v0.3.0` release and retains the current installation location
+- **WHEN** a user runs `agentctl upgrade --tag v1.0.0`
+- **THEN** AgentCtl runs the installer for the `v1.0.0` release and retains the current installation location

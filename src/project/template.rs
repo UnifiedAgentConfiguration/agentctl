@@ -90,11 +90,11 @@ pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
         )
     };
     let template = format!(
-        r#"# DevForge AgentCtl private project configuration
+        r#"# agentctl private project configuration
 # Set project.repository before running setup. Paths are relative to this project configuration directory
 # or to the checked-out code repository as indicated below.
 kind: project
-apiVersion: devforge@v0.0.1
+apiVersion: uac@v1.0.0
 id: {id}
 name: {name:?}
 
@@ -104,7 +104,7 @@ agents:
 marketplaces: {marketplaces_yaml}
 # Add entries like:
 # - type: local                # local | github | remote
-#   source: ../devforge-marketplace
+#   source: ../uac-marketplace
 #   agents: [codex]            # Optional; omit for both agents
 # - type: github
 #   source: engineering/marketplace
@@ -124,7 +124,6 @@ project:
   specification:
     path: {specification_path}  # Directory in this private project
     type: {specification_type}  # openspec | speckit
-    # version: 1.15.0          # Informational until tool-version provisioning is defined
   plugins: []                  # Optional project-wide plugins
   # - id: spring-boot@native-marketplace-name
   #   version: ^2.1.0          # Optional local check after native installation

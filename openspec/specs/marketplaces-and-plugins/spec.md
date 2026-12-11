@@ -1,5 +1,7 @@
 # Marketplaces and project-wide plugins
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Register declared Marketplace sources and install plugins once per managed project and native agent. Plugins may contain MCP servers, hooks, and bundled skills; all of these are project-wide. Standalone skills and path scope are specified in [Standalone skills](../standalone-skills/spec.md).
@@ -17,14 +19,9 @@ Setup SHALL register each applicable Marketplace with the native agent CLI and r
 
 ### Requirement: Install plugins once per project and agent
 
-Setup SHALL invoke `codex plugin add` or `claude plugin install` for plugins in `project.plugins`, using one managed home per code repository and agent. The same managed home SHALL be used when starting from any configured project path. `project.paths[].plugins` SHALL be rejected with a migration diagnostic; AgentCtl SHALL NOT promote it to project scope automatically. Bundled plugin skills SHALL remain project-wide.
+Setup SHALL invoke `codex plugin add` or `claude plugin install` for plugins in `project.plugins`, using one managed home per code repository and agent. The same managed home SHALL be used when starting from any configured project path. Path declarations SHALL NOT accept plugins. Bundled plugin skills SHALL remain project-wide.
 
 AgentCtl SHALL NOT automatically approve native confirmation prompts. Neither native install command selects a plugin version. An optional exact or caret Semver constraint SHALL be checked against the installed native version after installation and during diagnostics. A mismatch SHALL fail with guidance to update the plugin or Marketplace, pin a compatible Marketplace ref, or change the constraint. The native CLI may already have installed the incompatible version.
-
-#### Scenario: Legacy path plugin
-
-- **WHEN** `project.paths[0].plugins` declares `frontend-react@team-catalog`
-- **THEN** configuration fails and explains that this plugin would become project-wide if moved to `project.plugins`
 
 #### Scenario: Catalog supplies an incompatible version
 

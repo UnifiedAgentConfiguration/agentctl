@@ -1,17 +1,21 @@
-# DevForge AgentCtl
+# agentctl
 
-AgentCtl connects a private project configuration to a local code checkout and prepares isolated Codex and Claude Code homes. The private configuration uses `project.yaml` and can supply Markdown templates in an `instructions/` tree. Setup records managed checkout files so a later `agentctl update` can remove files whose source was deleted from the private project.
+**Version:** 1.0.0
+
+AgentCtl configures isolated Codex and Claude Code harnesses from a project configuration, declared Marketplaces, and a code checkout. Profiles can supply shared conventions, agent settings, and policy checks through AI and Git hooks. Setup records managed checkout files so a later `agentctl update` can reconcile them.
+
+![agentctl — Unified Agent Configuration workspace assembly](assets/agentctl-big-picture.png)
 
 ## Install or update AgentCtl
 
-The installers fetch the latest published [AgentCtl release](https://github.com/bechte/devforge-agentctl/releases/latest) by default. Run the same command again to update. Pass a tag such as `v0.3.0` to install that release instead.
+The installers fetch the latest published [AgentCtl release](https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest) by default. Run the same command again to update. Pass a tag such as `v1.0.0` to install that release instead.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
 ```sh
-curl -fL https://github.com/bechte/devforge-agentctl/releases/latest/download/install.sh -o install.sh
+curl -fL https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest/download/install.sh -o install.sh
 sh install.sh
-sh install.sh v0.3.0
+sh install.sh v1.0.0
 ```
 
 It installs to `~/.local/bin/agentctl` by default. Use `--install-dir DIR` or `AGENTCTL_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
@@ -19,18 +23,18 @@ It installs to `~/.local/bin/agentctl` by default. Use `--install-dir DIR` or `A
 On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS and Linux):
 
 ```powershell
-Invoke-WebRequest https://github.com/bechte/devforge-agentctl/releases/latest/download/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest/download/install.ps1 -OutFile install.ps1
 ./install.ps1
-./install.ps1 v0.3.0
+./install.ps1 v1.0.0
 ```
 
-Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\DevForge\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
+Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentctl\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
 
 After the first installation, update from any directory:
 
 ```text
 agentctl upgrade
-agentctl upgrade --tag v0.3.0
+agentctl upgrade --tag v1.0.0
 ```
 
 `upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentctl.exe` after the current process exits. No workspace registration or project configuration is changed.
@@ -59,7 +63,7 @@ Run `agentctl workspace info` inside a registered project to see its paths, conf
 
 ```yaml
 kind: project
-apiVersion: devforge@v0.0.1
+apiVersion: uac@v1.0.0
 id: example
 name: Example
 agents: [codex, claude-code]
@@ -97,13 +101,11 @@ project:
 | `remote` | Git URL, including HTTPS or SSH syntax | `https://host/owner/repo.git`, `git@host:owner/repo.git` |
 | `local` | Directory path, absolute or relative to `project.yaml` | `./skills`, `/srv/marketplace` |
 
-SSH remotes use the machine's Git and SSH configuration. Git-backed repositories and marketplaces can select a branch, tag, or commit with `ref`; marketplaces can also set `sparse`. A local repository or marketplace cannot set `ref`. A skill's `name` must match the name in its `SKILL.md` frontmatter. `project.specification.version` is accepted as an informational field; AgentCtl does not install the specified tool version. To distribute organization-wide settings, configure a Marketplace with `agentctl: true` and a forced profile.
+SSH remotes use the machine's Git and SSH configuration. Git-backed repositories and marketplaces can select a branch, tag, or commit with `ref`; marketplaces can also set `sparse`. A local repository or marketplace cannot set `ref`. A skill's `name` must match the name in its `SKILL.md` frontmatter. To distribute shared settings, configure a Marketplace with `agentctl: true` and a forced profile.
 
-## Marketplace technology profiles
+## Conformance profiles and policy hooks
 
-Set `agentctl: true` on a Marketplace entry to load its `.agentctl/config.yaml`. This works with local, GitHub, and remote Git marketplaces; the same entry can still provide native agent plugins. AgentCtl expects this layout at the Marketplace repository root:
-
-For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default; at least one of `agentctl` or `plugins` must be enabled. An organization-wide configuration is a normal Marketplace with `agentctl: true`; its forced profiles apply to the whole project.
+Set `agentctl: true` on a Marketplace entry to load its `.agentctl/config.yaml`. Its named technology profiles act as conformance profiles: a central or project team can bundle conventions and hook-based checks. This works with local, GitHub, and remote Git marketplaces; the same entry can still provide native agent plugins. AgentCtl expects this layout at the Marketplace repository root:
 
 ```text
 .agentctl/
@@ -117,9 +119,11 @@ For a Marketplace containing profiles but no agent plugins, also set `plugins: f
         verify.sh
 ```
 
+For a Marketplace containing profiles but no agent plugins, also set `plugins: false`. Plugin registration remains enabled by default; at least one of `agentctl` or `plugins` must be enabled. An organization-wide configuration is a normal Marketplace with `agentctl: true`; its forced profiles apply to the whole project.
+
 ```yaml
 # .agentctl/config.yaml
-apiVersion: agentctl.devforge/v1
+apiVersion: agentctl.uac/v1.0.0
 profiles: [java]
 ```
 
@@ -151,7 +155,7 @@ A Marketplace entry's optional `agents` list limits native plugin registration a
 Setup writes optional selections and individually accepted hook IDs to the private project's `.agentctl/selections.yaml`:
 
 ```yaml
-apiVersion: agentctl.devforge/v1
+apiVersion: agentctl.uac/v1.0.0
 selections:
   - marketplace: organization/marketplace
     profile: java
@@ -161,7 +165,7 @@ selections:
 
 `update` reads this file without asking again. It applies current forced profiles and hooks, plus previously selected optional profiles and accepted hooks. A new hook added to an optional profile stays inactive until setup is run again and that hook is selected. Setup and update refuse to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
-`forced` means AgentCtl installs the profile configuration automatically. Native agents may still require the user to trust project hooks before executing them; AgentCtl does not bypass that native trust decision. Git hooks are local checks and do not replace server-side branch protection.
+`forced` means AgentCtl installs the profile configuration automatically when its Marketplace is declared. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. Native agents may still require the user to trust project hooks before executing them. `agentctl doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
 
 Supported AI events are `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`. Supported Git events are `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`, `pre-push`, `post-checkout`, `post-merge`, and `pre-merge-commit`. Hook event behavior and decision outputs are defined by the native agents; see the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Claude Code hook reference](https://code.claude.com/docs/en/hooks).
 
@@ -184,7 +188,7 @@ Then run `agentctl workspace load PROJECT_ID` to enter its registered checkout a
 
 ## Plugins and standalone skills
 
-Declare native plugins under `project.plugins` using `plugin@native-marketplace-name`. Plugins and their bundled MCP servers, hooks, and skills are shared across starts for each repository and agent. Legacy path-level plugin entries produce a migration error.
+Declare native plugins under `project.plugins` using `plugin@native-marketplace-name`. Plugins and their bundled MCP servers, hooks, and skills are shared across starts for each repository and agent. Path declarations accept skills and environment variables, not plugins.
 
 Declare standalone skills under `project.skills` or `project.paths[].skills`:
 
@@ -201,7 +205,7 @@ skills:
     name: hello-world
 ```
 
-AgentCtl finds each named `SKILL.md` in its source and copies the containing skill's files to `.agents/skills/` for Codex or `.claude/skills/` for Claude Code, at the repository root or configured path. Relative local sources resolve from `project.yaml`, so private project skills can live under `PROJECT_CONFIG_DIR/skills/`. Root skills also apply under configured paths. Each path can add skills for that path and its descendants. Marketplace profiles are part of the wider Framework design; AgentCtl currently selects standalone skills directly in `project.yaml`.
+AgentCtl finds each named `SKILL.md` in its source and copies the containing skill's files to `.agents/skills/` for Codex or `.claude/skills/` for Claude Code, at the repository root or configured path. Relative local sources resolve from `project.yaml`, so project configuration skills can live under `PROJECT_CONFIG_DIR/skills/`. Root skills also apply under configured paths. Each path can add skills for that path and its descendants.
 
 ## Private instruction templates
 

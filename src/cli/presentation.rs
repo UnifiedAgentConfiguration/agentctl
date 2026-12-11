@@ -1,6 +1,6 @@
 use super::Args;
-use devforge_agentctl::console::format::{self, Tone};
-use devforge_agentctl::AppError;
+use agentctl::console::format::{self, Tone};
+use agentctl::AppError;
 use serde_json::{json, Value};
 
 pub(super) fn detail(args: &Args, message: impl AsRef<str>) {
@@ -11,7 +11,7 @@ pub(super) fn detail(args: &Args, message: impl AsRef<str>) {
 
 pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
     if args.json {
-        let mut result = json!({"schemaVersion": 3, "command": command, "exitCode": code});
+        let mut result = json!({"schemaVersion": "1.0.0", "command": command, "exitCode": code});
         result
             .as_object_mut()
             .expect("object")
@@ -189,7 +189,7 @@ fn workspace_list(data: &Value) {
 pub(super) fn error(error: &AppError, command: Option<&str>, json_mode: bool) {
     if json_mode {
         let mut result = json!({
-            "schemaVersion": 3,
+            "schemaVersion": "1.0.0",
             "command": command,
             "exitCode": error.code,
             "status": "error",

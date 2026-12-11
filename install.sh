@@ -75,7 +75,7 @@ extension=
 [ "$platform" = pc-windows-msvc ] && extension=.exe
 asset=agentctl-$target$extension
 
-release_root=${AGENTCTL_RELEASE_BASE_URL:-https://github.com/bechte/devforge-agentctl/releases}
+release_root=${AGENTCTL_RELEASE_BASE_URL:-https://github.com/UnifiedAgentConfiguration/agentctl/releases}
 release_root=${release_root%/}
 if [ "$tag" = latest ]; then
     release_url=$release_root/latest/download
@@ -104,7 +104,7 @@ download() {
 # Authenticated private releases use the GitHub asset API. Public releases use
 # stable download URLs, so jq or Python is not needed for a normal install.
 if [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ] && [ -z "${AGENTCTL_RELEASE_BASE_URL:-}" ]; then
-    api=https://api.github.com/repos/bechte/devforge-agentctl/releases
+    api=https://api.github.com/repos/UnifiedAgentConfiguration/agentctl/releases
     if [ "$tag" = latest ]; then api=$api/latest; else api=$api/tags/$tag; fi
     curl --fail --location --silent --show-error --retry 3 \
         --header "Authorization: Bearer ${GH_TOKEN:-$GITHUB_TOKEN}" \

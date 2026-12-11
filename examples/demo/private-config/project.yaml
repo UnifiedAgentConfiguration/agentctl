@@ -1,5 +1,5 @@
 kind: project
-apiVersion: devforge@v0.0.1
+apiVersion: uac@v1.0.0
 id: demo
 name: Demo Project
 agents:
@@ -9,7 +9,7 @@ marketplaces: []
 project:
   repository:
     type: github
-    source: devforge-example/demo-app
+    source: UnifiedAgentConfiguration/project-dummy
     ref: main
   environmentVariables:
     - key: DISABLE_TELEMETRY
@@ -17,7 +17,6 @@ project:
   specification:
     path: openspec
     type: openspec
-    version: 1.15.0
   plugins: []
   skills:
     - type: local

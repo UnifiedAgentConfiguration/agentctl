@@ -1,5 +1,5 @@
-use super::home::{claude_home_clean, ensure_home, lock_project_home};
 use super::defaults::sync_defaults;
+use super::home::{claude_home_clean, ensure_home, lock_project_home};
 use super::marketplaces::sync_marketplaces;
 use super::plugins::{path_for, sync_plugins};
 use crate::config::{canonical, Config, SpecSystem};
@@ -26,19 +26,6 @@ pub fn prepare_workspace(workspace: &Workspace, config: &Config) -> Result<Vec<S
         changes.extend(market_changes);
         changes.extend(sync_plugins(native, root, root, config, &names)?);
         changes.extend(sync_defaults(native, root, config)?);
-        for directory in workspace
-            .project_roots
-            .iter()
-            .filter(|directory| *directory != root)
-        {
-            let previous = super::home::agent_home(native, directory)?;
-            if previous.exists() {
-                changes.push(format!(
-                    "Legacy {native} path home {} is no longer used. Review its sessions and plugins before removing it. Declare any intended project-wide plugins explicitly.",
-                    previous.display(),
-                ));
-            }
-        }
     }
     Ok(changes)
 }

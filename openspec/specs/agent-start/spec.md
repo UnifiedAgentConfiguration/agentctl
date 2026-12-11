@@ -1,5 +1,7 @@
 # Isolated agent start
 
+**Contract version:** 1.0.0
+
 ## Purpose
 
 Wrap native Codex and Claude CLI calls while selecting the code root, project-wide managed home, invocation path, and project environment. The syntax is `agentctl start <codex|claude> [NATIVE_ARGS...]`.
@@ -19,7 +21,7 @@ A managed start SHALL validate the installed Marketplace revision and cached ski
 
 ### Requirement: Wrap Codex with fixed isolation arguments
 
-AgentCtl SHALL set `CODEX_HOME=$HOME/.agentctl/codex/$project_hash` and prepend `--no-daemon --disable daemon_auto_start` before all native arguments. `$project_hash` is the lowercase hexadecimal MD5 of the canonical UTF-8 repository root path for compatibility with existing managed state. A migration SHALL explain existing path-home state instead of silently adopting path plugins into the project home.
+AgentCtl SHALL set `CODEX_HOME=$HOME/.agentctl/codex/$project_hash` and prepend `--no-daemon --disable daemon_auto_start` before all native arguments. `$project_hash` is the lowercase hexadecimal MD5 of the canonical UTF-8 repository root path.
 
 #### Scenario: Forward Codex arguments
 
