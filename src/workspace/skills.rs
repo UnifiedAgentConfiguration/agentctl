@@ -38,6 +38,26 @@ pub(super) struct Resolved {
     pub files: BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>,
 }
 
+pub(super) fn empty(roots: &[PathBuf]) -> Resolved {
+    Resolved {
+        selections: roots
+            .iter()
+            .map(|root| Selection {
+                path: if root == &roots[0] {
+                    ".".into()
+                } else {
+                    root.strip_prefix(&roots[0])
+                        .expect("project root")
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                skills: BTreeMap::new(),
+            })
+            .collect(),
+        files: BTreeMap::new(),
+    }
+}
+
 #[derive(Deserialize)]
 struct Frontmatter {
     name: String,

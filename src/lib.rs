@@ -75,6 +75,14 @@ impl Check {
     pub fn fail(id: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(id, false, message)
     }
+    pub fn skip(id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            status: "SKIP".into(),
+            mandatory: false,
+            message: message.into(),
+        }
+    }
 }
 
 pub fn home() -> Result<PathBuf> {

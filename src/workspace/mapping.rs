@@ -622,9 +622,18 @@ pub fn setup(
     } else {
         skills::ResolveMode::Setup
     };
-    let resolved = skills::resolve(&config, &roots, mode)?;
-    let active_profiles = crate::profiles::active(&config)?;
-    let planned = guidance::plan(&config, &roots, &resolved, &active_profiles)?;
+    let available = super::available_config(&config);
+    let resolved = if available.manifest.agents.is_empty() {
+        skills::empty(&roots)
+    } else {
+        skills::resolve(&config, &roots, mode)?
+    };
+    let active_profiles = if available.manifest.agents.is_empty() {
+        Vec::new()
+    } else {
+        super::available_profiles(&available, crate::profiles::active(&config)?)
+    };
+    let planned = guidance::plan(&available, &roots, &resolved, &active_profiles)?;
     let hooks_path = planned
         .keys()
         .any(|path| path.starts_with(target.join(".agentctl/git-hooks")))

@@ -68,17 +68,26 @@ fn check_workspace(
             return Ok((checks, 17));
         }
     };
-    let resolved = skills::resolve(&config, &roots, mode).map_err(|mut error| {
-        error.code = 17;
-        error
-    })?;
+    let available = super::available_config(&config);
+    let resolved = if available.manifest.agents.is_empty() {
+        skills::empty(&roots)
+    } else {
+        skills::resolve(&config, &roots, mode).map_err(|mut error| {
+            error.code = 17;
+            error
+        })?
+    };
     let active_profiles = if matches!(mode, skills::ResolveMode::Installed(_)) {
         workspace.active_profiles.clone()
     } else {
-        profiles::active(&config)?
+        if available.manifest.agents.is_empty() {
+            Vec::new()
+        } else {
+            super::available_profiles(&available, profiles::active(&config)?)
+        }
     };
     let planned =
-        guidance::plan(&config, &roots, &resolved, &active_profiles).map_err(|mut error| {
+        guidance::plan(&available, &roots, &resolved, &active_profiles).map_err(|mut error| {
             error.code = 17;
             error
         })?;
@@ -171,6 +180,13 @@ fn check_workspace(
         } else {
             "codex"
         };
+        if crate::find_executable(native).is_none() {
+            checks.push(Check::skip(
+                format!("agent.{native}"),
+                format!("Native {native} CLI is not available on PATH. Install it, then run 'agentctl update' to configure {agent}."),
+            ));
+            continue;
+        }
         checks.push(Check::new(
             format!("marketplace.{native}"),
             crate::runtime::marketplaces_current(native, target, &config),
@@ -194,7 +210,10 @@ fn check_workspace(
         true,
         "AGENTS.md and skill descriptions guide model behavior. Hard path boundaries require a separately constrained execution environment. Native personal skills are outside the project selection.",
     ));
-    let code = if checks.iter().all(|c| c.status == "PASS") {
+    let code = if checks
+        .iter()
+        .all(|c| matches!(c.status.as_str(), "PASS" | "SKIP"))
+    {
         0
     } else {
         17

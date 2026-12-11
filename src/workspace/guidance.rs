@@ -126,6 +126,9 @@ pub(super) fn plan(
     active_profiles: &[profiles::ActiveProfile],
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut artifacts = BTreeMap::new();
+    if config.manifest.agents.is_empty() {
+        return Ok(artifacts);
+    }
     let codex = config.manifest.agents.iter().any(|agent| agent == "codex");
     let claude = config
         .manifest

@@ -25,6 +25,12 @@ pub fn prepare_workspace(
         } else {
             "codex"
         };
+        if crate::find_executable(native).is_none() {
+            changes.push(format!(
+                "Skipped {agent}: native {native} CLI is not available on PATH. Install it, then run 'agentctl update' to configure this agent."
+            ));
+            continue;
+        }
         ensure_home(native, root)?;
         let (names, market_changes) = sync_marketplaces(native, root, config, refresh)?;
         changes.extend(market_changes);

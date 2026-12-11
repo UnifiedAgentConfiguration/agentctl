@@ -60,6 +60,8 @@ fn changes(command: &str, data: &Value) {
         let value = change.as_str().unwrap_or("");
         if value.starts_with("Would ") {
             format::warning(value);
+        } else if value.starts_with("Skipped ") {
+            format::warning(value);
         } else if let Some(next) = value.strip_prefix("Next: ") {
             println!();
             format::labeled("Next", next, false);
@@ -86,13 +88,13 @@ fn doctor(data: &Value) {
     let mut failures = 0;
     for check in checks {
         let status = check["status"].as_str().unwrap_or("?");
-        if status != "PASS" {
+        if status == "FAIL" {
             failures += 1;
         }
-        let tone = if status == "PASS" {
-            Tone::Success
-        } else {
-            Tone::Error
+        let tone = match status {
+            "PASS" => Tone::Success,
+            "SKIP" => Tone::Warning,
+            _ => Tone::Error,
         };
         println!(
             "  {}  {}",

@@ -945,6 +945,125 @@ fn existing_project_file_is_preserved() {
 
 #[cfg(unix)]
 #[test]
+fn setup_with_no_agent_cli_leaves_agent_configuration_pending() {
+    let f = Fixture::new(false);
+    let git = agentctl::find_executable("git").unwrap();
+    std::os::unix::fs::symlink(git, f.bin.join("git")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        .args(["--json", "setup", "--target", f.repo.to_str().unwrap()])
+        .current_dir(&f.private)
+        .env("AGENTCTL_USER_HOME", &f.home)
+        .env("PATH", &f.bin)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|change| change.as_str().unwrap().starts_with("Skipped "))
+            .count(),
+        2
+    );
+    assert!(!f.repo.join("AGENTS.md").exists());
+    assert!(!f.repo.join("CLAUDE.md").exists());
+    assert!(!f.home.join(".agentctl/codex").exists());
+    assert!(!f.home.join(".agentctl/claude").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_agent_cli_is_skipped_until_update_after_installation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new(false);
+    fs::create_dir(f.private.join("market")).unwrap();
+    let manifest = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    f.write_manifest(&manifest.replace(
+        "marketplaces: []",
+        "marketplaces:\n  - type: local\n    source: market",
+    ));
+
+    let git = agentctl::find_executable("git").unwrap();
+    std::os::unix::fs::symlink(git, f.bin.join("git")).unwrap();
+    let codex = f.bin.join("codex");
+    fs::write(&codex, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run = |command: &str| {
+        Command::new(env!("CARGO_BIN_EXE_agentctl"))
+            .args(["--json", command, "--target", f.repo.to_str().unwrap()])
+            .current_dir(&f.private)
+            .env("AGENTCTL_USER_HOME", &f.home)
+            .env("PATH", &f.bin)
+            .output()
+            .unwrap()
+    };
+    let setup = run("setup");
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    let result: Value = serde_json::from_slice(&setup.stdout).unwrap();
+    assert!(result["changes"].as_array().unwrap().iter().any(|change| {
+        change.as_str().unwrap().contains("Skipped claude-code")
+            && change.as_str().unwrap().contains("agentctl update")
+    }));
+    assert!(result["changes"].as_array().unwrap().iter().any(|change| {
+        change
+            .as_str()
+            .unwrap()
+            .contains("Registered codex marketplace")
+    }));
+    assert!(!f.repo.join("CLAUDE.md").exists());
+    assert!(!f.home.join(".agentctl/claude").exists());
+    let doctor = Command::new(env!("CARGO_BIN_EXE_agentctl"))
+        .args(["--json", "doctor"])
+        .current_dir(&f.private)
+        .env("AGENTCTL_USER_HOME", &f.home)
+        .env("PATH", &f.bin)
+        .output()
+        .unwrap();
+    assert!(
+        doctor.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert!(report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|check| { check["id"] == "agent.claude" && check["status"] == "SKIP" }));
+
+    let claude = f.bin.join("claude");
+    fs::write(&claude, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '[{\"name\":\"native-market\"}]' ;;\nesac\n").unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let update = run("update");
+    assert!(
+        update.status.success(),
+        "{}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    let result: Value = serde_json::from_slice(&update.stdout).unwrap();
+    assert!(result["changes"].as_array().unwrap().iter().any(|change| {
+        change
+            .as_str()
+            .unwrap()
+            .contains("Registered claude marketplace")
+    }));
+    assert!(f.repo.join("CLAUDE.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn marketplace_and_project_plugin_use_native_name_and_check_version() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(true);
