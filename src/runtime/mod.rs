@@ -1,4 +1,5 @@
 mod home;
+mod defaults;
 mod launch;
 mod marketplaces;
 mod plugins;

@@ -6,10 +6,18 @@ use super::mapping::{
 use super::skills;
 use super::state::{CopyRecord, Workspace};
 use crate::config::{load, repository_source};
+use crate::profiles;
 use crate::{Check, Result};
 
 pub fn doctor(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
     check_workspace(workspace, skills::ResolveMode::Preview)
+}
+
+pub fn doctor_installed(workspace: &Workspace) -> Result<(Vec<Check>, i32)> {
+    check_workspace(
+        workspace,
+        skills::ResolveMode::Installed(&workspace.selections),
+    )
 }
 
 pub(crate) fn check_installed(workspace: &Workspace) -> Result<i32> {
@@ -45,8 +53,8 @@ fn check_workspace(
     ));
     checks.push(Check::new(
         "workspace.manifest",
-        config.digest == workspace.manifest_digest,
-        "Project manifest matches installed state. Run agentctl update after editing project.yaml.",
+        config.digest == workspace.manifest_digest && profiles::selection_digest(&config)? == workspace.profile_selection_digest,
+        "Project manifest and private profile selection match installed state. Run agentctl update after editing private configuration.",
     ));
     checks.push(Check::new(
         "repository.origin",
@@ -64,10 +72,16 @@ fn check_workspace(
         error.code = 17;
         error
     })?;
-    let planned = guidance::plan(&config, &roots, &resolved).map_err(|mut error| {
-        error.code = 17;
-        error
-    })?;
+    let active_profiles = if matches!(mode, skills::ResolveMode::Installed(_)) {
+        workspace.active_profiles.clone()
+    } else {
+        profiles::active(&config)?
+    };
+    let planned =
+        guidance::plan(&config, &roots, &resolved, &active_profiles).map_err(|mut error| {
+            error.code = 17;
+            error
+        })?;
     let expected = specification_links(&config, &roots, target);
     let copies: Vec<_> = planned
         .iter()
@@ -76,7 +90,7 @@ fn check_workspace(
     checks.push(Check::new(
         "workspace.layout",
         roots == workspace.project_roots && expected == workspace.links && copies == workspace.copies
-            && resolved.selections == workspace.selections && workspace.generated.is_empty(),
+            && resolved.selections == workspace.selections && active_profiles == workspace.active_profiles && workspace.generated.is_empty(),
         "Project paths, standalone skills, copied files, and specification links match workspace state. Run agentctl update after changes.",
     ));
     for selection in &resolved.selections {
@@ -109,15 +123,46 @@ fn check_workspace(
     }
     for file in &copies {
         let relative = file.path.strip_prefix(target).expect("checkout copy");
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            if relative.starts_with(".agentctl/git-hooks")
+                || relative.starts_with(".agentctl/profile-assets")
+            {
+                std::fs::metadata(&file.path)
+                    .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+            } else {
+                true
+            }
+        };
+        #[cfg(not(unix))]
+        let executable = true;
         let ok = validate_checkout_path(&file.path, relative, target).is_ok()
             && excluded(&exclude, &exclusion_for_copy(relative)?)?
             && read_copy(&file.path)
                 .ok()
                 .flatten()
-                .is_some_and(|bytes| file.matches(&bytes));
+                .is_some_and(|bytes| file.matches(&bytes))
+            && executable;
         checks.push(Check::new(
             format!("copy.{}", relative.display()), ok,
             format!("Managed copy {} matches its source and is Git-excluded. Review the file and run agentctl update if it fails.", file.path.display()),
+        ));
+    }
+    if let Some(hooks_path) = &workspace.git_hooks_path {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(target)
+            .args(["config", "--get", "core.hooksPath"])
+            .output();
+        let current = output
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        checks.push(Check::new(
+            "git.hooksPath",
+            current.as_deref() == hooks_path.to_str(),
+            "Git worktree uses the AgentCtl hook directory. Run agentctl update to restore it.",
         ));
     }
     for agent in &config.manifest.agents {

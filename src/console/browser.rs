@@ -1,49 +1,101 @@
-use super::format::{self, Tone};
+use super::format;
 use super::input::{ask, is_interactive};
-use crate::config::{canonical, git_source};
+use super::picker::select;
+use crate::config::canonical;
 use crate::{err, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
+pub fn browse_private(start: &Path) -> Result<PathBuf> {
     if !is_interactive() {
-        return Err(err(2, "Setup needs a checkout target, but this terminal is not interactive. Rerun with --target /absolute/path/to/code-checkout."));
+        return Err(err(
+            2,
+            "Private project selection needs a terminal. Pass PROJECT_CONFIG_DIR explicitly.",
+        ));
     }
-    let source = git_source(repository)?;
-    let default_name = source.repository.rsplit('/').next().unwrap_or("project");
-    let mut current = canonical(private_root.parent().unwrap_or(private_root))?;
+    let mut current = canonical(start)?;
     loop {
-        format::heading("Checkout directory browser");
-        format::labeled("Current", &current.display().to_string(), false);
-        println!();
         let mut directories = fs::read_dir(&current)
             .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?
             .filter_map(|entry| entry.ok().map(|e| e.path()))
             .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
             .collect::<Vec<_>>();
         directories.sort();
-        for (index, path) in directories.iter().enumerate() {
-            println!(
-                "  {} {}/",
-                format::paint(&format!("{:>2}.", index + 1), Tone::Info, false),
+        let mut rows = vec![
+            "..  Parent directory".to_owned(),
+            "Use this directory".to_owned(),
+            "Create a project configuration folder here".to_owned(),
+        ];
+        rows.extend(directories.iter().map(|path| {
+            format!(
+                "{}/",
                 path.file_name().unwrap_or_default().to_string_lossy()
-            );
+            )
+        }));
+        match select(
+            &format!("Private project directory: {}", current.display()),
+            &rows,
+            false,
+        )?[0]
+        {
+            0 => {
+                current.pop();
+            }
+            1 => return Ok(current),
+            2 => {
+                let name = ask("Private project folder name: ")?;
+                let relative = crate::config::safe_relative(&name, "project configuration folder name")?;
+                if relative.components().count() != 1 || name == "." {
+                    return Err(err(2, "Enter one directory name without '/' or '..'."));
+                }
+                return Ok(current.join(name));
+            }
+            index => current = canonical(&directories[index - 3])?,
         }
-        println!();
-        for (key, label) in [
-            ("s", "Select this directory as checkout parent"),
-            ("c", "Use this directory as an existing checkout"),
-            ("p", "Go to parent directory"),
-            ("n", "Create a new directory here"),
-            ("q", "Cancel setup"),
-        ] {
-            println!("  {}  {label}", format::paint(key, Tone::Info, false));
-        }
-        println!();
-        let answer = ask("Choose a number or action: ")?;
-        match answer.as_str() {
-            "c" => return Ok(current),
-            "s" => {
+    }
+}
+
+pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
+    if !is_interactive() {
+        return Err(err(2, "Setup needs a checkout target, but this terminal is not interactive. Rerun with --target /absolute/path/to/code-checkout."));
+    }
+    let default_name = repository
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("project")
+        .trim_end_matches(".git");
+    let mut current = canonical(private_root.parent().unwrap_or(private_root))?;
+    loop {
+        let mut directories = fs::read_dir(&current)
+            .map_err(|e| err(10, format!("Cannot list {}: {e}", current.display())))?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
+            .collect::<Vec<_>>();
+        directories.sort();
+        let mut rows = vec![
+            "..  Parent directory".to_owned(),
+            "Use this directory as an existing checkout".to_owned(),
+            "Create checkout under this directory".to_owned(),
+            "Create a directory here".to_owned(),
+        ];
+        rows.extend(directories.iter().map(|path| {
+            format!(
+                "{}/",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        }));
+        match select(
+            &format!("Checkout directory: {}", current.display()),
+            &rows,
+            false,
+        )?[0]
+        {
+            0 => {
+                current.pop();
+            }
+            1 => return Ok(current),
+            2 => {
                 let folder = ask(&format!("Checkout folder name [{default_name}]: "))?;
                 let folder = if folder.is_empty() {
                     default_name.to_string()
@@ -56,10 +108,7 @@ pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
                 }
                 return Ok(current.join(folder));
             }
-            "p" => {
-                current.pop();
-            }
-            "n" => {
+            3 => {
                 let name = ask("New directory name: ")?;
                 let relative = crate::config::safe_relative(&name, "new directory name")?;
                 if relative.components().count() != 1 || name == "." {
@@ -78,18 +127,7 @@ pub fn browse_target(private_root: &Path, repository: &str) -> Result<PathBuf> {
                 format::success(format!("Created {}", new_path.display()));
                 current = new_path;
             }
-            "q" => return Err(err(2, "Setup cancelled; no checkout target was selected.")),
-            _ => {
-                if let Ok(index) = answer.parse::<usize>() {
-                    if let Some(path) = index.checked_sub(1).and_then(|i| directories.get(i)) {
-                        current = canonical(path)?;
-                        continue;
-                    }
-                }
-                format::warning(format!(
-                    "Invalid selection '{answer}'. Choose a listed number or s, c, p, n, q."
-                ));
-            }
+            index => current = canonical(&directories[index - 4])?,
         }
     }
 }

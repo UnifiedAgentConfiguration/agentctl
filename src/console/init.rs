@@ -1,5 +1,6 @@
 use super::format::{self, Tone};
 use super::input::{ask, ask_default, is_interactive};
+use super::picker::select;
 use crate::config::{git_source, safe_relative};
 use crate::Result;
 
@@ -12,6 +13,15 @@ pub struct InitAnswers {
     pub specification_type: String,
     pub specification_path: String,
     pub paths: Vec<String>,
+    pub marketplaces: Vec<MarketplaceAnswer>,
+}
+
+pub struct MarketplaceAnswer {
+    pub source_type: String,
+    pub source: String,
+    pub reference: Option<String>,
+    pub agentctl: bool,
+    pub plugins: bool,
 }
 
 pub fn collect_init_answers(
@@ -28,6 +38,7 @@ pub fn collect_init_answers(
         specification_type: "openspec".into(),
         specification_path: "openspec".into(),
         paths: Vec::new(),
+        marketplaces: Vec::new(),
     };
     if !interactive || !is_interactive() {
         return Ok(answers);
@@ -61,14 +72,17 @@ pub fn collect_init_answers(
         }
         format::warning("Project name cannot be empty.");
     }
-    loop {
-        let kind = ask_default("Repository type (github, remote, local)", "github")?;
-        if matches!(kind.as_str(), "github" | "remote" | "local") {
-            answers.repository_type = kind;
-            break;
-        }
-        format::warning("Choose github, remote, or local.");
-    }
+    let repository_types = [
+        "github — owner/repo",
+        "remote — Git URL",
+        "local — directory",
+    ];
+    answers.repository_type = ["github", "remote", "local"][select(
+        "Repository source type",
+        &repository_types.map(str::to_owned),
+        false,
+    )?[0]]
+        .into();
     loop {
         let repo = ask("Repository source (optional for now): ")?;
         let valid = if repo.is_empty() {
@@ -88,33 +102,81 @@ pub fn collect_init_answers(
         format::warning("Source does not match the repository type. Use owner/repo for github, a Git URL for remote, or a directory path for local.");
     }
     loop {
-        let agents = ask_default("Agents (both, codex, claude)", "both")?;
-        answers.agents = match agents.to_ascii_lowercase().as_str() {
-            "both" => vec!["codex".into(), "claude-code".into()],
-            "codex" => vec!["codex".into()],
-            "claude" | "claude-code" => vec!["claude-code".into()],
-            _ => {
-                format::warning("Choose both, codex, or claude.");
-                continue;
-            }
-        };
-        break;
+        let rows = ["codex", "claude-code"].map(str::to_owned);
+        let choices = select("Select coding agents (Space toggles)", &rows, true)?;
+        if !choices.is_empty() {
+            answers.agents = choices
+                .into_iter()
+                .map(|index| rows[index].clone())
+                .collect();
+            break;
+        }
+        format::warning("Select at least one agent.");
+    }
+    let systems = ["openspec", "speckit"].map(str::to_owned);
+    match select("Specification system", &systems, false)?[0] {
+        0 => {
+            answers.specification_type = "openspec".into();
+            answers.specification_path = "openspec".into();
+        }
+        _ => {
+            answers.specification_type = "speckit".into();
+            answers.specification_path = ".specify".into();
+        }
     }
     loop {
-        let system = ask_default("Specification system (openspec, speckit)", "openspec")?;
-        match system.to_ascii_lowercase().as_str() {
-            "openspec" => {
-                answers.specification_type = "openspec".into();
-                answers.specification_path = "openspec".into();
-                break;
-            }
-            "speckit" => {
-                answers.specification_type = "speckit".into();
-                answers.specification_path = ".specify".into();
-                break;
-            }
-            _ => format::warning("Choose openspec or speckit."),
+        let actions =
+            ["Add a marketplace", "Continue without another marketplace"].map(str::to_owned);
+        if select("Marketplace registration", &actions, false)?[0] == 1 {
+            break;
         }
+        let kinds = [
+            "github — owner/repo",
+            "remote — Git URL",
+            "local — directory",
+        ]
+        .map(str::to_owned);
+        let source_type = ["github", "remote", "local"]
+            [select("Marketplace source type", &kinds, false)?[0]]
+            .to_owned();
+        let source = loop {
+            let value = ask("Marketplace source: ")?;
+            let valid = if source_type == "local" {
+                !value.is_empty() && !value.chars().any(char::is_control)
+            } else if let Ok(parsed) = git_source(&value) {
+                let shorthand =
+                    !parsed.source.contains("://") && !parsed.source.starts_with("git@");
+                shorthand == (source_type == "github")
+            } else {
+                false
+            };
+            if valid {
+                break value;
+            }
+            format::warning(
+                "Use owner/repo, a Git URL, or a local directory matching the selected type.",
+            );
+        };
+        let reference = if source_type == "local" {
+            None
+        } else {
+            let value = ask("Git branch, tag, or commit (empty for default): ")?;
+            (!value.is_empty()).then_some(value)
+        };
+        let options = [
+            "Plugins and .agentctl profiles",
+            "Plugins only",
+            ".agentctl profiles only",
+        ]
+        .map(str::to_owned);
+        let capability = select("Marketplace capabilities", &options, false)?[0];
+        answers.marketplaces.push(MarketplaceAnswer {
+            source_type,
+            source,
+            reference,
+            agentctl: capability != 1,
+            plugins: capability != 2,
+        });
     }
     loop {
         let input = ask("Project paths relative to the code repository root (comma-separated; empty for a root project): ")?;

@@ -9,6 +9,120 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn git_config(target: &Path, args: &[&str]) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(target)
+        .arg("config")
+        .args(args)
+        .output()
+        .map_err(|e| err(14, format!("Cannot inspect Git hook configuration: {e}")))?;
+    match output.status.code() {
+        Some(0) => Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )),
+        Some(1) => Ok(None),
+        _ => Err(err(
+            14,
+            format!(
+                "Git config failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        )),
+    }
+}
+
+fn git_hooks_preflight(
+    target: &Path,
+    previous: Option<&Path>,
+    desired: Option<&Path>,
+) -> Result<()> {
+    if previous.is_none() && desired.is_none() {
+        return Ok(());
+    }
+    let current = git_config(target, &["--get", "core.hooksPath"])?;
+    if current
+        .as_deref()
+        .is_some_and(|path| Some(Path::new(path)) != previous)
+    {
+        return Err(err(14, format!("Checkout {} already has an unmanaged core.hooksPath. Preserve or remove that Git configuration before enabling AgentCtl hooks.", target.display())));
+    }
+    if desired.is_some() && previous.is_none() {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(target)
+            .args(["rev-parse", "--git-path", "hooks"])
+            .output()
+            .map_err(|e| err(14, e.to_string()))?;
+        if output.status.success() {
+            let value = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            let directory = if value.is_absolute() {
+                value
+            } else {
+                target.join(value)
+            };
+            if directory.is_dir()
+                && fs::read_dir(&directory)
+                    .map_err(|e| err(14, e.to_string()))?
+                    .filter_map(std::result::Result::ok)
+                    .any(|entry| {
+                        entry
+                            .file_type()
+                            .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
+                            && !entry.file_name().to_string_lossy().ends_with(".sample")
+                    })
+            {
+                return Err(err(14, format!("Checkout {} has existing Git hook scripts. Move or merge them before AgentCtl enables its hook path.", target.display())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn git_hooks_apply(target: &Path, previous: Option<&Path>, desired: Option<&Path>) -> Result<()> {
+    if previous.is_none() && desired.is_none() {
+        return Ok(());
+    }
+    if git_config(target, &["--get", "core.hooksPath"])?.as_deref()
+        == desired.and_then(Path::to_str)
+    {
+        return Ok(());
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(target)
+        .args(["config", "--local", "extensions.worktreeConfig", "true"])
+        .output()
+        .map_err(|e| err(14, e.to_string()))?;
+    if !output.status.success() {
+        return Err(err(
+            14,
+            format!(
+                "Cannot enable worktree Git config: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    let mut command = Command::new("git");
+    command.arg("-C").arg(target).args(["config", "--worktree"]);
+    if let Some(path) = desired {
+        command.arg("core.hooksPath").arg(path);
+    } else {
+        command.args(["--unset", "core.hooksPath"]);
+    }
+    let output = command.output().map_err(|e| err(14, e.to_string()))?;
+    if !output.status.success() && !(desired.is_none() && output.status.code() == Some(5)) {
+        return Err(err(
+            14,
+            format!(
+                "Cannot set worktree Git hooks: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn remote_matches(target: &Path, expected: &str) -> Result<()> {
     let output = Command::new("git")
         .arg("-C")
@@ -138,6 +252,20 @@ pub(super) fn exclusion(relative: &Path) -> Result<String> {
 pub(super) fn exclusion_for_copy(relative: &Path) -> Result<String> {
     let parts: Vec<_> = relative.components().collect();
     for (index, part) in parts.iter().enumerate() {
+        if part.as_os_str() == ".agentctl" {
+            if let Some(next) = parts
+                .get(index + 1)
+                .and_then(|part| part.as_os_str().to_str())
+            {
+                if matches!(next, "profile-assets" | "git-hooks") {
+                    let mut directory = PathBuf::new();
+                    for component in &parts[..=index + 1] {
+                        directory.push(component.as_os_str());
+                    }
+                    return Ok(format!("{}/", exclusion(&directory)?));
+                }
+            }
+        }
         if matches!(part.as_os_str().to_str(), Some(".agents" | ".claude"))
             && parts
                 .get(index + 1)
@@ -495,7 +623,17 @@ pub fn setup(
         skills::ResolveMode::Setup
     };
     let resolved = skills::resolve(&config, &roots, mode)?;
-    let planned = guidance::plan(&config, &roots, &resolved)?;
+    let active_profiles = crate::profiles::active(&config)?;
+    let planned = guidance::plan(&config, &roots, &resolved, &active_profiles)?;
+    let hooks_path = planned
+        .keys()
+        .any(|path| path.starts_with(target.join(".agentctl/git-hooks")))
+        .then(|| target.join(".agentctl/git-hooks"));
+    git_hooks_preflight(
+        &target,
+        workspace.git_hooks_path.as_deref(),
+        hooks_path.as_deref(),
+    )?;
     let desired = specification_links(&config, &roots, &target);
     let exclude = exclude_path(&target)?;
     let mut changes = Vec::new();
@@ -584,6 +722,17 @@ pub fn setup(
                 next: Some(next.clone()),
             });
         }
+        #[cfg(unix)]
+        if (relative.starts_with(".agentctl/git-hooks")
+            || relative.starts_with(".agentctl/profile-assets"))
+            && path.exists()
+            && fs::metadata(path).is_ok_and(|meta| {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 == 0
+            })
+        {
+            changes.push(format!("Restore executable permission {}", path.display()));
+        }
         exclusions.insert(exclusion_for_copy(relative)?);
     }
     let stale_files = workspace
@@ -638,7 +787,7 @@ pub fn setup(
 
     let mut updated = workspace.clone();
     updated.repository_source = repository_source(&config)?;
-    updated.manifest_digest = config.digest;
+    updated.manifest_digest = config.digest.clone();
     updated.target_root = Some(target.clone());
     updated.project_roots = roots;
     updated.links = desired;
@@ -646,6 +795,9 @@ pub fn setup(
     updated.copies = copies;
     updated.selections = resolved.selections;
     updated.exclusions = owned_exclusions;
+    updated.git_hooks_path = hooks_path;
+    updated.active_profiles = active_profiles;
+    updated.profile_selection_digest = crate::profiles::selection_digest(&config)?;
     if dry_run {
         return Ok((updated, changes));
     }
@@ -666,6 +818,19 @@ pub fn setup(
         validate_checkout_path(&edit.path, relative, &target)?;
         if let Some(next) = &edit.next {
             write_copy(&edit.path, next, edit.previous.as_deref())?;
+            #[cfg(unix)]
+            if edit.path.starts_with(target.join(".agentctl/git-hooks"))
+                || edit
+                    .path
+                    .starts_with(target.join(".agentctl/profile-assets"))
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(&edit.path)
+                    .map_err(|e| err(14, e.to_string()))?
+                    .permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(&edit.path, permissions).map_err(|e| err(14, e.to_string()))?;
+            }
         } else {
             if read_copy(&edit.path)? != edit.previous {
                 return Err(err(
@@ -687,6 +852,20 @@ pub fn setup(
         }
         save(&applied)?;
     }
+    #[cfg(unix)]
+    for path in planned.keys().filter(|path| {
+        path.starts_with(target.join(".agentctl/git-hooks"))
+            || path.starts_with(target.join(".agentctl/profile-assets"))
+    }) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path)
+            .map_err(|e| err(14, e.to_string()))?
+            .permissions();
+        if permissions.mode() & 0o111 == 0 {
+            permissions.set_mode(permissions.mode() | 0o111);
+            fs::set_permissions(path, permissions).map_err(|e| err(14, e.to_string()))?;
+        }
+    }
     for link in &updated.links {
         if !link_valid(link) {
             create_link(link)?;
@@ -703,6 +882,11 @@ pub fn setup(
             )?;
         }
     }
+    git_hooks_apply(
+        &target,
+        workspace.git_hooks_path.as_deref(),
+        updated.git_hooks_path.as_deref(),
+    )?;
     save(&updated)?;
     Ok((updated, changes))
 }

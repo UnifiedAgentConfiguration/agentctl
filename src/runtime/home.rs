@@ -46,15 +46,9 @@ fn ensure_claude_settings(path: &Path) -> Result<()> {
     if settings.exists() {
         let value: Value = serde_json::from_slice(&fs::read(&settings).map_err(|e| err(15, e.to_string()))?)
             .map_err(|e| err(15, format!("Invalid Claude settings.json at {}: {e}. Remove unexpected settings from this managed home.", settings.display())))?;
-        let object = value
+        value
             .as_object()
             .ok_or_else(|| err(15, "Claude settings.json must be an object"))?;
-        if object
-            .keys()
-            .any(|key| key != "extraKnownMarketplaces" && key != "enabledPlugins")
-        {
-            return Err(err(15, format!("Managed Claude settings contain unexpected keys at {}. Remove the file or move personal settings to your personal Claude home.", settings.display())));
-        }
     }
     Ok(())
 }
@@ -80,8 +74,23 @@ pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
     let Ok(path) = agent_home("claude", directory) else {
         return false;
     };
+    let Some(default_keys) = super::defaults::allowed_claude_keys(&path) else {
+        return false;
+    };
+    if !default_keys.is_empty() {
+        let settings = path.join("settings.json");
+        if !settings.exists() { return true; }
+        return fs::read(settings)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|value| value.is_object());
+    }
     if marketplaces(config, "claude").is_empty() {
-        !path.join("settings.json").exists()
+        let settings = path.join("settings.json");
+        if !settings.exists() { return true; }
+        let Ok(bytes) = fs::read(settings) else { return false; };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return false; };
+        value.as_object().is_some_and(|object| object.keys().all(|key| default_keys.contains(key)))
     } else {
         let settings = path.join("settings.json");
         if !settings.exists() {
@@ -128,6 +137,7 @@ pub fn claude_home_clean(directory: &Path, config: &Config) -> bool {
             .collect();
         value.as_object().is_some_and(|object| {
             object.iter().all(|(key, value)| {
+                if default_keys.contains(key) { return true; }
                 let allowed = if key == "extraKnownMarketplaces" {
                     &allowed_markets
                 } else if key == "enabledPlugins" && expected_plugins > 0 {

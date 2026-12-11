@@ -86,6 +86,12 @@ pub struct Workspace {
     pub selections: Vec<super::skills::Selection>,
     #[serde(default)]
     pub exclusions: BTreeSet<String>,
+    #[serde(default)]
+    pub git_hooks_path: Option<PathBuf>,
+    #[serde(default)]
+    pub active_profiles: Vec<crate::profiles::ActiveProfile>,
+    #[serde(default)]
+    pub profile_selection_digest: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -245,6 +251,9 @@ pub fn preview(root: &Path) -> Result<Workspace> {
         copies: Vec::new(),
         selections: Vec::new(),
         exclusions: BTreeSet::new(),
+        git_hooks_path: None,
+        active_profiles: Vec::new(),
+        profile_selection_digest: String::new(),
     };
     Ok(workspace)
 }
@@ -317,7 +326,7 @@ pub fn discover(cwd: &Path) -> Result<Workspace> {
         1 => Ok(matches.into_iter().next().expect("one workspace")),
         _ => Err(err(
             10,
-            "Multiple workspaces match this directory. Enter a specific checkout or private project directory.",
+            "Multiple workspaces match this directory. Enter a specific checkout or project configuration directory.",
         )),
     }
 }

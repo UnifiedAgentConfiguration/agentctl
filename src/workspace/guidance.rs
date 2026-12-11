@@ -1,6 +1,7 @@
 use super::mapping::validate_parent;
 use super::skills::{Resolved, Selection};
 use crate::config::Config;
+use crate::profiles;
 use crate::{err, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -122,6 +123,7 @@ pub(super) fn plan(
     config: &Config,
     roots: &[PathBuf],
     resolved: &Resolved,
+    active_profiles: &[profiles::ActiveProfile],
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
     let mut artifacts = BTreeMap::new();
     let codex = config.manifest.agents.iter().any(|agent| agent == "codex");
@@ -135,11 +137,31 @@ pub(super) fn plan(
         let agents_template = directory.join("AGENTS.md");
         validate_parent(&agents_template, &config.root)?;
         let base = contents(&agents_template)?;
+        let snippets = active_profiles
+            .iter()
+            .filter(|profile| profile.scope == selection.path && profile.profile.snippet.is_some())
+            .collect::<Vec<_>>();
         if base.is_some()
             || !selection.skills.is_empty()
             || (selection.path == "." && !config.manifest.project.plugins.is_empty())
+            || !snippets.is_empty()
         {
             let mut instructions = base.unwrap_or_default();
+            for profile in snippets {
+                if !instructions.is_empty() && !instructions.ends_with(b"\n") {
+                    instructions.push(b'\n');
+                }
+                instructions
+                    .extend(format!("\n## Profile: {}\n\n", profile.profile.name).as_bytes());
+                instructions.extend(
+                    profile
+                        .profile
+                        .snippet
+                        .as_ref()
+                        .expect("snippet")
+                        .as_bytes(),
+                );
+            }
             if !instructions.is_empty() {
                 if !instructions.ends_with(b"\n") {
                     instructions.push(b'\n');
@@ -203,6 +225,17 @@ pub(super) fn plan(
                     }
                 }
             }
+        }
+    }
+    for (path, bytes) in profiles::hook_artifacts(config, roots, active_profiles)? {
+        if artifacts.insert(path.clone(), bytes).is_some() {
+            return Err(err(
+                14,
+                format!(
+                    "Profile hook output conflicts with another managed file: {}",
+                    path.display()
+                ),
+            ));
         }
     }
     Ok(artifacts)

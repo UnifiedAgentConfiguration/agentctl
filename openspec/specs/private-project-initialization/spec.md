@@ -2,17 +2,17 @@
 
 ## Purpose
 
-Create an editable private project configuration with shared instructions and a chosen specification system. The CLI syntax is `agentctl init [PRIVATE_DIR]`; the current directory is the default.
+Create an editable private project configuration with shared instructions and a chosen specification system. The CLI syntax is `agentctl init [PROJECT_CONFIG_DIR]`; the current directory is the default.
 
 ## Requirements
 
 ### Requirement: Safe template creation
 
-AgentCtl SHALL create a `project.yaml` in the selected private directory and SHALL NOT overwrite an existing manifest. It SHALL preserve any existing private instruction files.
+AgentCtl SHALL create a `project.yaml` in the selected project configuration directory and SHALL NOT overwrite an existing manifest. It SHALL preserve any existing private instruction files.
 
 #### Scenario: Initialize an empty directory
 
-- **WHEN** a user runs `agentctl init PRIVATE_DIR` for a directory without `project.yaml`
+- **WHEN** a user runs `agentctl init PROJECT_CONFIG_DIR` for a directory without `project.yaml`
 - **THEN** AgentCtl creates the directory if needed, writes `project.yaml`, and reports each created path in English
 
 #### Scenario: Preserve an existing manifest
@@ -40,5 +40,5 @@ AgentCtl SHALL create `instructions/AGENTS.md` if it is absent and prepare `skil
 
 #### Scenario: Initialize a Claude and Codex project
 
-- **WHEN** the private directory has no instruction templates
+- **WHEN** the project configuration directory has no instruction templates
 - **THEN** it receives `instructions/AGENTS.md`, which setup can copy and augment later

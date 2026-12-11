@@ -41,6 +41,8 @@ AgentCtl SHALL accept `kind: project`, `apiVersion: devforge@v0.0.1`, nonempty `
 
 ### Requirement: Validate scopes, variables, and plugin references
 
+Each Marketplace MAY set `agentctl: true` to opt in to profile metadata under the repository root's `.agentctl/` directory. The default is false. `plugins: false` disables plugin registration, which is enabled by default. These flags are valid for local, GitHub, and remote sources; at least one capability MUST remain enabled. Organization-wide settings use a Marketplace with `agentctl: true` and forced profiles. The top-level `organization` field is not part of this manifest.
+
 Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Each skill SHALL specify `type: github|remote|local`, a matching `source`, and the skill frontmatter `name`. A local skill source SHALL be absolute or relative to `project.yaml`. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory.
 
 #### Scenario: Plugin names an absent native marketplace
@@ -48,14 +50,14 @@ Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitt
 - **WHEN** a project plugin uses `frontend-react@team-market` but the configured sources register another native name
 - **THEN** setup fails and names the plugin, missing native name, and names that were registered
 
-### Requirement: Keep the two unimplemented fields explicit
+### Requirement: Keep the unimplemented specification version explicit
 
-`organization` and `project.specification.version` MAY be recorded. AgentCtl SHALL report that organization registry or policy resolution and specification-tool version installation are not implemented. They SHALL NOT silently affect setup.
+`project.specification.version` MAY be recorded. AgentCtl SHALL report that specification-tool version installation is not implemented. It SHALL NOT silently affect setup.
 
-#### Scenario: Manifest declares an organization and version
+#### Scenario: Manifest declares a specification version
 
-- **WHEN** setup reads both fields
-- **THEN** it reports their current informational status
+- **WHEN** setup reads `project.specification.version`
+- **THEN** it reports the version's current informational status
 
 ### Requirement: Manifest example
 
@@ -71,13 +73,14 @@ kind: project
 apiVersion: devforge@v0.0.1
 id: config-project
 name: Config Project
-organization: organization-devforge
 agents: [codex, claude-code]
 marketplaces:
   - type: local
-    source: ~/.organization/marketplace
+    source: ../devforge-marketplace
+    agentctl: true
+    plugins: false
   - type: github
-    source: organization-name/marketplace
+    source: engineering/marketplace
     ref: v1.4.0
   - type: remote
     source: git@domain.tld:example/repo

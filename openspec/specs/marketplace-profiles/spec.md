@@ -1,0 +1,41 @@
+# Marketplace technology profiles
+
+## Purpose
+
+An explicitly opted-in Marketplace may publish reusable technology instructions and hooks. The project lead chooses optional profiles once in a terminal interface. The private project repository records those choices for every developer.
+
+## Requirements
+
+### Requirement: Load an opted-in Marketplace catalog
+
+AgentCtl SHALL load `.agentctl/config.yaml` from a Marketplace only when its `project.yaml` entry sets `agentctl: true`. It SHALL accept `local`, `github`, and `remote` Marketplace sources. The catalog SHALL use `apiVersion: agentctl.devforge/v1` and list profile IDs. Each ID SHALL resolve to `.agentctl/profiles/<id>/profile.yaml` inside the source. Files and declared assets MUST NOT escape the Marketplace root.
+
+Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY set `plugins: false`. A Marketplace entry SHALL enable at least one of plugin registration or profile loading. Organization-wide settings SHALL be provided through a Marketplace with `agentctl: true` and forced profiles, without a separate `organization` manifest field.
+
+### Requirement: Merge agent default configuration
+
+An opted-in Marketplace MAY provide `.agentctl/agents/codex/config.toml` and `.agentctl/agents/claude-code/settings.json`. During setup and update, AgentCtl SHALL merge each applicable file into the corresponding isolated local agent home. Marketplace values SHALL be added when missing and SHALL override matching local values; unrelated local values SHALL remain. JSON objects SHALL merge recursively. Marketplace files SHALL remain inside the Marketplace source. Later declared Marketplaces SHALL take precedence over earlier ones. The placeholders `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` SHALL resolve to the canonical project configuration and repository directories before merging. `--target` remains the setup option for choosing the project repository directory.
+
+### Requirement: Resolve profile activation
+
+A profile SHALL declare a matching `id`, a nonempty `name`, and `activation: forced|optional`. Forced profiles SHALL apply at the repository root without a private selection entry. Optional profiles MAY be chosen for the root or a declared `project.paths[].path`. Git hooks SHALL be selectable only at the root; a path selection MAY still use the same profile's snippet and AI hooks.
+
+### Requirement: Persist the project lead's choices
+
+Interactive setup SHALL offer optional profiles at each eligible scope and each of their hook IDs. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.devforge/v1`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Update SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until setup records its ID. Forced profile hooks SHALL be applied on update.
+
+### Requirement: Compose instructions and assets
+
+A profile MAY contain `AGENTS.md`, which AgentCtl SHALL append to the managed `AGENTS.md` at its selected scope. Profile `assets` SHALL be safe relative file paths and SHALL be copied into managed checkout storage. Hook commands SHALL receive `AGENTCTL_PROFILE_ROOT` pointing to these files. Owned generated files SHALL be removed on update after a profile or asset is deselected, provided no user changes have occurred.
+
+### Requirement: Install AI and Git hooks
+
+AgentCtl SHALL accept AI events `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, and `Interrupt`. AgentCtl SHALL generate native Codex and Claude Code hook configuration for declared agents. Path hooks SHALL run only when the agent process working directory is within the selected path. AgentCtl SHALL accept Git events `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`, `pre-push`, `post-checkout`, `post-merge`, and `pre-merge-commit`. It SHALL install a worktree-specific Git hook path without overwriting an unrelated existing hook configuration.
+
+### Requirement: Bootstrap through update
+
+`agentctl update PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` SHALL initialize a new local workspace from a checked-out private project and a checkout, without offering optional profile choices. An interactive update from an unregistered private project MAY browse for the target. Existing managed workspaces SHALL continue to support `agentctl update` with no arguments.
+
+### Requirement: Terminal selection
+
+Interactive init SHALL offer menus for discrete project choices and Marketplace registration. Interactive setup SHALL offer profile and hook selection, while checkout browsing SHALL support arrow-key directory navigation. Workspace loading without a name SHALL offer an arrow-key selector. Explicit arguments and JSON output SHALL remain usable in noninteractive workflows.

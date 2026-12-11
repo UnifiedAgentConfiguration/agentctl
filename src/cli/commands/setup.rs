@@ -25,7 +25,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             _ => {
                 return Err(err(
                     2,
-                    "Usage: agentctl setup [PRIVATE_DIR] [--target CODE_DIR] [--dry-run]",
+                    "Usage: agentctl setup [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]",
                 ))
             }
         }
@@ -49,14 +49,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             config.manifest.project.paths.len()
         ),
     );
-    if let Some(org) = &config.manifest.organization {
-        detail(args, format!("Organization '{org}' is recorded but organization registry/policy resolution is not implemented yet."));
-    }
     if let Some(version) = &config.manifest.project.specification.version {
         detail(args, format!("Specification version {version} is recorded but tool-version installation is not implemented yet."));
     }
     if args.json && target.is_none() {
-        return Err(err(2, "JSON setup requires --target CODE_DIR; interactive prompts cannot be represented in JSON output."));
+        return Err(err(2, "JSON setup requires --target PROJECT_REPOSITORY_DIR; interactive prompts cannot be represented in JSON output."));
     }
     let target = match target {
         Some(path) => path,
@@ -71,16 +68,27 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         project::checkout::ensure_checkout(&target, &config::repository_source(&config)?)?
     };
     detail(args, format!("Using code checkout {}", target.display()));
+    if !dry_run && !args.json && console::is_interactive() {
+        changes.extend(devforge_agentctl::profiles::configure(&config)?);
+    }
     let old = workspace::preview(&config.root)?;
     let (new, link_changes) = workspace::setup(&old, &target, dry_run)?;
     changes.extend(link_changes);
     if dry_run {
-        for entry in &config.manifest.marketplaces {
+        for entry in config
+            .manifest
+            .marketplaces
+            .iter()
+            .filter(|entry| entry.plugins)
+        {
             changes.push(format!(
                 "Would register or verify native Marketplace source '{}' for {}",
                 entry.source,
                 target.display(),
             ));
+        }
+        for entry in config.manifest.marketplaces.iter().filter(|entry| entry.agentctl) {
+            changes.push(format!("Would merge agent defaults from Marketplace '{}' into local agent homes", entry.source));
         }
         for plugin in &config.manifest.project.plugins {
             changes.push(format!(
@@ -94,7 +102,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             "Preparing isolated agent homes, marketplaces, and configured plugins",
         );
         changes.extend(runtime::prepare_workspace(&new, &config)?);
-        let (checks, code) = workspace::doctor(&new)?;
+        let (checks, code) = workspace::doctor_installed(&new)?;
         if code != 0 {
             return Err(err(code, format!("Setup completed with diagnostic failures: {}. Run 'agentctl doctor' for details, then 'agentctl update' to retry managed repairs.",
                     checks.iter().filter(|c| c.status == "FAIL").map(|c| c.id.as_str()).collect::<Vec<_>>().join(", "))));

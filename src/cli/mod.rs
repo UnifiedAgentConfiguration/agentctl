@@ -27,16 +27,16 @@ fn print_help() {
         format::paint("agentctl [OPTIONS] <COMMAND>", Tone::Info, false)
     );
     format::heading("Project Configuration");
-    command("init [PRIVATE_DIR]", "Create a private project template");
+    command("init [PROJECT_CONFIG_DIR]", "Create a private project template");
     command(
-        "setup [PRIVATE_DIR] [--target DIR]",
+        "setup [PROJECT_CONFIG_DIR] [--target DIR]",
         "Clone or bind and configure a code checkout",
     );
     format::heading("Project Status");
     command("doctor", "Check workspace configuration and managed files");
     command(
-        "update [--dry-run]",
-        "Refresh an existing checkout from its private project",
+        "update [PROJECT_CONFIG_DIR] [--target DIR]",
+        "Refresh or bootstrap a checkout from private configuration",
     );
     command(
         "start <codex|claude> [ARGS...]",
@@ -146,6 +146,9 @@ fn run(args: &Args) -> Result<i32> {
         "start" => commands::start::run(args),
         "doctor" => commands::doctor::run(args),
         "workspace" => commands::workspace::run(args),
+        "_profile-hook" if args.command.len() >= 2 => {
+            devforge_agentctl::profiles::execute(&args.command[1], &args.command[2..])
+        }
         cmd => Err(err(
             2,
             format!("Unknown command '{cmd}'. Run 'agentctl --help' to see available commands."),

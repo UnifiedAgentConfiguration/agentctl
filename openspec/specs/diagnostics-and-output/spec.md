@@ -90,7 +90,7 @@ A human-readable configuration error SHALL begin with `Project configuration err
 
 #### Scenario: Private project was removed
 
-- **WHEN** a registered private project directory no longer exists
+- **WHEN** a registered project configuration directory no longer exists
 - **THEN** `workspace cleanup` removes its machine-local registration even when the checkout still exists
 
 #### Scenario: Checkout was removed
@@ -114,11 +114,11 @@ AgentCtl SHALL provide shell initializers for bash, zsh, and PowerShell. `worksp
 
 ### Requirement: Keep the supported scope explicit
 
-One private configuration binds one code repository. AgentCtl does not resolve organization policy, install a specification-tool version, or materialize Spec Kit files in the code repository. Native marketplace and plugin commands may require network access, authentication, or native confirmation. Windows symlinks require OS permission.
+One private configuration binds one code repository. Organization-wide profile settings come from declared AgentCtl Marketplaces. AgentCtl does not install a specification-tool version or materialize Spec Kit files in the code repository. Native marketplace and plugin commands may require network access, authentication, or native confirmation. Windows symlinks require OS permission.
 
 AgentCtl SHALL distinguish configuration enforcement from model behavior. It SHALL NOT claim that standalone skill selection, `AGENTS.md`, or descriptions provide a hard path boundary. A separately constrained process or environment is required for hard isolation. Machine-wide personal skills discovered by a native agent SHALL not be reported as project-selected or governed merely because AgentCtl uses a managed agent home.
 
-#### Scenario: Organization is present
+#### Scenario: Organization-wide profile is declared
 
-- **WHEN** a manifest names an organization
-- **THEN** setup reports that registry and policy resolution are not implemented
+- **WHEN** a configured Marketplace has `agentctl: true` and a forced profile
+- **THEN** setup applies the profile across the project

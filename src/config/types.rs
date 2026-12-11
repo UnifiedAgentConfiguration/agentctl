@@ -10,7 +10,6 @@ pub struct Manifest {
     pub api_version: String,
     pub id: String,
     pub name: String,
-    pub organization: Option<String>,
     pub agents: Vec<String>,
     #[serde(default)]
     pub marketplaces: Vec<Marketplace>,
@@ -27,7 +26,15 @@ pub struct Marketplace {
     pub reference: Option<String>,
     pub sparse: Option<String>,
     #[serde(default)]
+    pub agentctl: bool,
+    #[serde(default = "default_plugins")]
+    pub plugins: bool,
+    #[serde(default)]
     pub agents: Vec<String>,
+}
+
+fn default_plugins() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

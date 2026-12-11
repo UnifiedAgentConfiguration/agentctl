@@ -155,6 +155,8 @@ fn init_creates_commented_template_without_overwriting() {
     );
     let content = fs::read_to_string(private.join("project.yaml")).unwrap();
     assert!(content.contains("kind: project"));
+    assert!(!content.contains("organization:"));
+    assert!(content.contains("#   plugins: false"));
     assert!(content.contains("apiVersion: devforge@v0.0.1"));
     assert!(content.contains("repository:\n    type: github"));
     assert!(content.contains("source: \"\""));
@@ -367,13 +369,14 @@ fn manifest_accepts_project_plugins_with_native_marketplace_names() {
 apiVersion: devforge@v0.0.1
 id: config-project
 name: Config Project
-organization: organization-devforge
 agents: [codex, claude-code]
 marketplaces:
   - type: local
-    source: ~/.organization/marketplace
+    source: ../devforge-marketplace
+    agentctl: true
+    plugins: false
   - type: github
-    source: organization-name/marketplace
+    source: engineering/marketplace
   - type: remote
     source: git@domain.tld:example/repo
     ref: main
@@ -403,8 +406,44 @@ project:
     );
     let config = devforge_agentctl::config::load(&f.private).unwrap();
     assert_eq!(config.manifest.marketplaces.len(), 3);
+    assert!(!config.manifest.marketplaces[0].plugins);
+    assert!(config.manifest.marketplaces[1].plugins);
     assert_eq!(config.manifest.project.plugins.len(), 1);
     assert_eq!(config.manifest.project.paths.len(), 3);
+}
+
+#[test]
+fn removed_organization_and_native_fields_are_rejected() {
+    let f = Fixture::new(false);
+    let baseline = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    for (field, text) in [
+        ("organization", baseline.replace("agents:", "organization: old-org\nagents:")),
+        (
+            "native",
+            baseline.replace(
+                "marketplaces: []",
+                "marketplaces:\n  - type: local\n    source: ./market\n    agentctl: true\n    native: false",
+            ),
+        ),
+    ] {
+        f.write_manifest(&text);
+        let error = devforge_agentctl::config::load(&f.private).unwrap_err();
+        assert!(error.message.contains(field), "{}", error.message);
+    }
+}
+
+#[test]
+fn marketplace_must_enable_profiles_or_plugins() {
+    let f = Fixture::new(false);
+    let manifest = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace(
+            "marketplaces: []",
+            "marketplaces:\n  - type: local\n    source: ./market\n    plugins: false",
+        );
+    f.write_manifest(&manifest);
+    let error = devforge_agentctl::config::load(&f.private).unwrap_err();
+    assert!(error.message.contains("Marketplace disables both"));
 }
 
 #[test]
@@ -975,6 +1014,68 @@ fn doctor_rejects_unexpected_claude_settings() {
         && c["status"] == "FAIL"));
 }
 
+#[test]
+fn marketplace_agent_defaults_merge_existing_homes_and_update() {
+    let f = Fixture::new(false);
+    let market = f.private.join("market/.agentctl");
+    fs::create_dir_all(market.join("agents/codex")).unwrap();
+    fs::create_dir_all(market.join("agents/claude-code")).unwrap();
+    fs::write(market.join("config.yaml"), "apiVersion: agentctl.devforge/v1\nprofiles: []\n").unwrap();
+    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"workspace-write\"\n[features]\ndaemon_auto_start = false\n[projects.\"<PROJECT CONFIG DIR>\"]\ntrust_level = \"trusted\"\n[projects.\"<PROJECT REPOSITORY DIR>\"]\ntrust_level = \"trusted\"\n").unwrap();
+    fs::write(market.join("agents/claude-code/settings.json"), r#"{"localOnly":{"keep":true},"permissions":{"allow":["Read"]},"project":"<PROJECT REPOSITORY DIR>"}"#).unwrap();
+    let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentctl: true\n    plugins: false"));
+    let hash = devforge_agentctl::runtime::dir_hash(&f.repo).unwrap();
+    let codex = f.home.join(".agentctl/codex").join(&hash);
+    let claude = f.home.join(".agentctl/claude").join(&hash);
+    fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(&claude).unwrap();
+    fs::write(codex.join("config.toml"), "# local comment\nsandbox_mode = \"read-only\"\nlocal_setting = 42\n[features]\ndaemon_auto_start = true\nlocal_feature = true\n").unwrap();
+    fs::write(claude.join("settings.json"), r#"{"personal":7,"permissions":{"allow":["Write"],"deny":["Bash"]}}"#).unwrap();
+    f.setup();
+    let codex_settings = fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(codex_settings.contains("# local comment"));
+    assert!(codex_settings.contains("local_setting = 42"));
+    assert!(codex_settings.contains("local_feature = true"));
+    assert!(codex_settings.contains("sandbox_mode = \"workspace-write\""));
+    assert!(codex_settings.contains("daemon_auto_start = false"));
+    assert!(codex_settings.contains(&format!("[projects.\"{}\"]", fs::canonicalize(&f.private).unwrap().display())));
+    assert!(codex_settings.contains(&format!("[projects.\"{}\"]", fs::canonicalize(&f.repo).unwrap().display())));
+    let claude_settings: Value = serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(claude_settings["personal"], 7);
+    assert_eq!(claude_settings["permissions"]["allow"][0], "Read");
+    assert_eq!(claude_settings["permissions"]["deny"][0], "Bash");
+    assert_eq!(claude_settings["project"], fs::canonicalize(&f.repo).unwrap().to_string_lossy().as_ref());
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    let mut local_settings = claude_settings;
+    local_settings["addedAfterSetup"] = Value::Bool(true);
+    fs::write(claude.join("settings.json"), serde_json::to_vec(&local_settings).unwrap()).unwrap();
+    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = \"danger-full-access\"\n").unwrap();
+    f.json(&f.repo, &["--json", "update"]);
+    let updated = fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(updated.contains("sandbox_mode = \"danger-full-access\""));
+    assert!(updated.contains("local_setting = 42"));
+    let updated_claude: Value = serde_json::from_slice(&fs::read(claude.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(updated_claude["addedAfterSetup"], true);
+}
+
+#[test]
+fn invalid_marketplace_defaults_leave_local_config_intact() {
+    let f = Fixture::new(false);
+    let market = f.private.join("market/.agentctl");
+    fs::create_dir_all(market.join("agents/codex")).unwrap();
+    fs::write(market.join("config.yaml"), "apiVersion: agentctl.devforge/v1\nprofiles: []\n").unwrap();
+    fs::write(market.join("agents/codex/config.toml"), "sandbox_mode = [\n").unwrap();
+    let original = fs::read_to_string(f.private.join("project.yaml")).unwrap();
+    f.write_manifest(&original.replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agentctl: true\n    plugins: false"));
+    let codex = f.home.join(".agentctl/codex").join(devforge_agentctl::runtime::dir_hash(&f.repo).unwrap());
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("config.toml"), "sandbox_mode = \"read-only\"\n").unwrap();
+    let output = f.run(&f.private, &["setup", "--target", f.repo.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(codex.join("config.toml")).unwrap(), "sandbox_mode = \"read-only\"\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn speckit_selects_private_root_without_linking_specify() {
@@ -1368,4 +1469,256 @@ fn setup_migrates_owned_legacy_links_and_preserves_old_home() {
         b"legacy session"
     );
     assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+}
+
+#[cfg(unix)]
+fn profile_fixture() -> Fixture {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(true);
+    let profile = f.private.join("market/.agentctl/profiles/java");
+    fs::create_dir_all(&profile).unwrap();
+    fs::create_dir_all(profile.join("scripts")).unwrap();
+    fs::write(
+        profile.join("scripts/context.sh"),
+        "#!/bin/sh\nprintf context\n",
+    )
+    .unwrap();
+    fs::write(
+        f.private.join("market/.agentctl/config.yaml"),
+        "apiVersion: agentctl.devforge/v1\nprofiles: [java]\n",
+    )
+    .unwrap();
+    fs::write(profile.join("profile.yaml"), "id: java\nname: Java\ndescription: Java rules\nactivation: forced\nassets: [scripts/context.sh]\naiHooks:\n  - id: context\n    event: SessionStart\n    command: '\"$AGENTCTL_PROFILE_ROOT/scripts/context.sh\"'\ngitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n").unwrap();
+    fs::write(profile.join("AGENTS.md"), "Use Java conventions.\n").unwrap();
+    let manifest = fs::read_to_string(f.private.join("project.yaml")).unwrap()
+        .replace("agents: [codex, claude-code]", "agents: [codex]")
+        .replace("marketplaces: []", "marketplaces:\n  - type: local\n    source: market\n    agents: [codex]\n    agentctl: true");
+    f.write_manifest(&manifest);
+    let script = f.bin.join("codex");
+    fs::write(&script, "#!/bin/sh\ncase \"$*\" in\n  *'marketplace add'*) echo '{\"name\":\"native-market\"}' ;;\n  *'marketplace list'*) echo '{\"marketplaces\":[{\"name\":\"native-market\"}]}' ;;\nesac\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::hard_link(env!("CARGO_BIN_EXE_agentctl"), f.bin.join("agentctl")).unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn forced_marketplace_profile_installs_snippet_and_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = profile_fixture();
+    let result = f.json(
+        &f.private,
+        &["--json", "update", "--target", f.repo.to_str().unwrap()],
+    );
+    assert_eq!(result["exitCode"], 0);
+    assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
+        .unwrap()
+        .contains("Use Java conventions."));
+    assert!(f.repo.join(".agentctl/profile-assets").is_dir());
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(f.repo.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert!(hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("_profile-hook"));
+    assert!(
+        fs::metadata(f.repo.join(".agentctl/git-hooks/pre-commit"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o111
+            != 0
+    );
+    let configured = Command::new("git")
+        .arg("-C")
+        .arg(&f.repo)
+        .args(["config", "--get", "core.hooksPath"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&configured.stdout).trim(),
+        fs::canonicalize(&f.repo)
+            .unwrap()
+            .join(".agentctl/git-hooks")
+            .to_str()
+            .unwrap()
+    );
+    let paths = std::env::join_paths(std::iter::once(f.bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let hook = f.repo.join(".agentctl/git-hooks/pre-commit");
+    assert!(Command::new(&hook)
+        .current_dir(&f.repo)
+        .env("PATH", &paths)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(f.json(&f.repo, &["--json", "doctor"])["status"], "valid");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(f.run(&f.repo, &["doctor"]).status.code(), Some(17));
+    f.json(&f.repo, &["--json", "update"]);
+    assert!(fs::metadata(&hook).unwrap().permissions().mode() & 0o111 != 0);
+    let profile_file = f
+        .private
+        .join("market/.agentctl/profiles/java/profile.yaml");
+    let original = fs::read_to_string(&profile_file).unwrap();
+    let expanded = original.replace(
+        "gitHooks:\n",
+        "  - id: forced-update\n    event: PostToolUse\n    command: 'printf updated'\ngitHooks:\n",
+    );
+    fs::write(&profile_file, &expanded).unwrap();
+    f.json(&f.repo, &["--json", "update"]);
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(f.repo.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert!(hooks["hooks"]["PostToolUse"].is_array());
+    fs::write(
+        &profile_file,
+        expanded.replace(
+            "gitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n",
+            "",
+        ),
+    )
+    .unwrap();
+    f.json(&f.repo, &["--json", "update"]);
+    assert!(!f.repo.join(".agentctl/git-hooks/pre-commit").exists());
+    assert!(!Command::new("git")
+        .arg("-C")
+        .arg(&f.repo)
+        .args(["config", "--get", "core.hooksPath"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[cfg(unix)]
+#[test]
+fn optional_profile_new_hook_waits_for_private_selection() {
+    let f = profile_fixture();
+    let file = f
+        .private
+        .join("market/.agentctl/profiles/java/profile.yaml");
+    let original = fs::read_to_string(&file)
+        .unwrap()
+        .replace("activation: forced", "activation: optional")
+        .replace(
+            "gitHooks:\n  - id: verify\n    event: pre-commit\n    command: 'exit 0'\n",
+            "",
+        );
+    fs::write(&file, &original).unwrap();
+    fs::create_dir_all(f.private.join(".agentctl")).unwrap();
+    fs::write(f.private.join(".agentctl/selections.yaml"), "apiVersion: agentctl.devforge/v1\nselections:\n  - marketplace: market\n    profile: java\n    scope: frontend\n    hooks: [ai:context]\n").unwrap();
+    f.json(
+        &f.private,
+        &["--json", "update", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(fs::read_to_string(f.repo.join("frontend/AGENTS.md"))
+        .unwrap()
+        .contains("Use Java conventions."));
+    let extra = "  - id: additional\n    event: PostToolUse\n    command: 'printf additional'\n";
+    fs::write(&file, format!("{original}{extra}")).unwrap();
+    f.json(&f.repo, &["--json", "update"]);
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(f.repo.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert!(hooks["hooks"]["SessionStart"].is_array());
+    assert!(hooks["hooks"]["PostToolUse"].is_null());
+    let selection_file = f.private.join(".agentctl/selections.yaml");
+    fs::write(
+        &selection_file,
+        fs::read_to_string(&selection_file)
+            .unwrap()
+            .replace("ai:context]", "ai:context, ai:additional]"),
+    )
+    .unwrap();
+    f.json(&f.repo, &["--json", "update"]);
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(f.repo.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert!(hooks["hooks"]["PostToolUse"].is_array());
+    let command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let encoded = command.split_whitespace().last().unwrap();
+    assert!(f
+        .run(&f.repo, &["_profile-hook", encoded])
+        .stdout
+        .is_empty());
+    assert_eq!(
+        f.run(&f.repo.join("frontend"), &["_profile-hook", encoded])
+            .stdout,
+        b"context"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_only_marketplace_needs_no_native_plugin_registration() {
+    let f = profile_fixture();
+    let manifest = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace(
+            "    agentctl: true",
+            "    agentctl: true\n    plugins: false",
+        );
+    f.write_manifest(&manifest);
+    fs::remove_file(f.bin.join("codex")).unwrap();
+    f.json(
+        &f.private,
+        &["--json", "update", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(f.repo.join(".codex/hooks.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_profile_marketplace_loads_git_revision() {
+    let f = profile_fixture();
+    let market = f.private.join("market");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&market)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&market)
+        .args(["add", ".agentctl"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&market)
+        .args([
+            "-c",
+            "user.name=AgentCtl Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "Add profile"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let manifest = fs::read_to_string(f.private.join("project.yaml"))
+        .unwrap()
+        .replace(
+            "type: local\n    source: market",
+            &format!("type: remote\n    source: file://{}", market.display()),
+        )
+        .replace(
+            "    agentctl: true",
+            "    agentctl: true\n    plugins: false",
+        );
+    f.write_manifest(&manifest);
+    fs::remove_file(f.bin.join("codex")).unwrap();
+    f.json(
+        &f.private,
+        &["--json", "update", "--target", f.repo.to_str().unwrap()],
+    );
+    assert!(fs::read_to_string(f.repo.join("AGENTS.md"))
+        .unwrap()
+        .contains("Use Java conventions."));
 }

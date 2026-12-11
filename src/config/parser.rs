@@ -183,9 +183,9 @@ pub fn load(root: &Path) -> Result<Config> {
                 file: Some(root.join("project.yaml")),
                 line: None,
                 field: None,
-                expected: Some("an existing private project directory".into()),
+                expected: Some("an existing project configuration directory".into()),
                 found: Some(root.display().to_string()),
-                help: Some("Create the directory with agentctl init, or pass the correct private project path.".into()),
+                help: Some("Create the directory with agentctl init, or pass the correct project configuration path.".into()),
             })
     })?;
     let path = root.join("project.yaml");
@@ -326,6 +326,15 @@ pub fn load(root: &Path) -> Result<Config> {
     let mut marketplace_sources = BTreeSet::new();
     for (index, entry) in manifest.marketplaces.iter().enumerate() {
         let prefix = format!("marketplaces[{index}]");
+        if !entry.plugins && !entry.agentctl {
+            return Err(diagnostic.issue(
+                &format!("{prefix}.plugins"),
+                "false",
+                "plugins: true or agentctl: true",
+                "Marketplace disables both plugin registration and AgentCtl profiles",
+                "Enable at least one capability or remove the Marketplace entry.",
+            ));
+        }
         if !marketplace_sources.insert((entry.source_type.clone(), entry.source.clone())) {
             return Err(diagnostic.issue(
                 &format!("{prefix}.source"),

@@ -8,7 +8,7 @@ pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
         err(
             11,
             format!(
-                "Cannot create private project directory {}: {e}. Check permissions.",
+                "Cannot create project configuration directory {}: {e}. Check permissions.",
                 directory.display()
             ),
         )
@@ -61,28 +61,57 @@ pub fn init(directory: &Path, interactive: bool) -> Result<Vec<String>> {
     };
     let specification_type = answers.specification_type;
     let specification_path = answers.specification_path;
+    let marketplaces_yaml = if answers.marketplaces.is_empty() {
+        "[]".to_owned()
+    } else {
+        format!(
+            "\n{}",
+            answers
+                .marketplaces
+                .iter()
+                .map(|market| {
+                    let mut item = format!(
+                        "  - type: {}\n    source: {:?}\n",
+                        market.source_type, market.source
+                    );
+                    if let Some(reference) = &market.reference {
+                        item.push_str(&format!("    ref: {reference:?}\n"));
+                    }
+                    if market.agentctl {
+                        item.push_str("    agentctl: true\n");
+                    }
+                    if !market.plugins {
+                        item.push_str("    plugins: false\n");
+                    }
+                    item.trim_end().to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
     let template = format!(
         r#"# DevForge AgentCtl private project configuration
-# Set project.repository before running setup. Paths are relative to this private directory
+# Set project.repository before running setup. Paths are relative to this project configuration directory
 # or to the checked-out code repository as indicated below.
 kind: project
 apiVersion: devforge@v0.0.1
 id: {id}
 name: {name:?}
 
-# organization: organization-devforge  # Optional: registry semantics are not enforced yet.
 agents:
 {agents_yaml}
 
-marketplaces: []
+marketplaces: {marketplaces_yaml}
 # Add entries like:
 # - type: local                # local | github | remote
-#   source: ~/.organization/marketplace
+#   source: ../devforge-marketplace
 #   agents: [codex]            # Optional; omit for both agents
 # - type: github
-#   source: organization-name/marketplace
+#   source: engineering/marketplace
 #   ref: main                  # Optional Git branch, tag, or commit
 #   sparse: .agents/plugins    # Optional Git sparse path
+#   agentctl: true             # Load .agentctl/config.yaml and profiles from this marketplace
+#   plugins: false             # Optional: profile-only marketplace, skip plugin registration
 
 project:
   repository:

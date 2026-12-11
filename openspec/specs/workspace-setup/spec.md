@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Connect one private project to one local Git checkout without copying private instructions into the public repository. The CLI syntax is `agentctl setup [PRIVATE_DIR] [--target CODE_DIR] [--dry-run]`.
+Connect one private project to one local Git checkout without copying private instructions into the public repository. The CLI syntax is `agentctl setup [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]`.
 
 ## Requirements
 
 ### Requirement: Select and validate a code checkout
 
-Setup SHALL read the named private directory or the current directory. With no `--target` in an interactive terminal, it SHALL provide a text directory browser supporting navigation, folder creation, existing checkout selection, and a new checkout directory name. Noninteractive or JSON setup SHALL require `--target`. A missing or empty target SHALL be cloned from `project.repository`; an existing Git worktree SHALL have a matching `origin` and be its root.
+Setup SHALL read the named project configuration directory or the current directory. With no `--target` in an interactive terminal, it SHALL provide a text directory browser supporting navigation, folder creation, existing checkout selection, and a new checkout directory name. Noninteractive or JSON setup SHALL require `--target`. A missing or empty target SHALL be cloned from `project.repository`; an existing Git worktree SHALL have a matching `origin` and be its root.
 
 #### Scenario: Choose a new checkout folder
 
@@ -60,5 +60,5 @@ Setup SHALL store canonical absolute private and code paths, the manifest digest
 
 #### Scenario: Preview before linking
 
-- **WHEN** the user runs `agentctl setup PRIVATE_DIR --target CODE_DIR --dry-run`
+- **WHEN** the user runs `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run`
 - **THEN** AgentCtl reports planned work and leaves the checkout unchanged

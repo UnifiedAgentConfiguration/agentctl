@@ -1,5 +1,6 @@
 pub mod config;
 pub mod console;
+pub mod profiles;
 pub mod project;
 pub mod runtime;
 pub mod workspace;
