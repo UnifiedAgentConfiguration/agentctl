@@ -4,7 +4,7 @@
 
 ## Purpose
 
-An explicitly opted-in Marketplace may publish conformance profiles containing technology conventions, agent settings, and hook-based policy checks. A central team or a project team can maintain the Marketplace. The project lead chooses optional profiles once in a terminal interface; the project configuration records those choices for every developer.
+An explicitly opted-in Marketplace may publish conformance profiles containing technology conventions, agent settings, and hook-based policy checks. A central team or a project team can maintain the Marketplace. The project lead chooses optional profiles in `agentctl config`; the private project records those choices for every developer.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Plugin registration SHALL be enabled by default. A profile-only Marketplace MAY 
 
 ### Requirement: Merge agent default configuration
 
-An opted-in Marketplace MAY provide `.agentctl/agents/codex/config.toml` and `.agentctl/agents/claude-code/settings.json`. During setup and update, AgentCtl SHALL merge each applicable file into the corresponding isolated local agent home. Marketplace values SHALL be added when missing and SHALL override matching local values; unrelated local values SHALL remain. JSON objects SHALL merge recursively. Marketplace files SHALL remain inside the Marketplace source. Later declared Marketplaces SHALL take precedence over earlier ones. The placeholders `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` SHALL resolve to the canonical project configuration and repository directories before merging. `--target` remains the setup option for choosing the project repository directory.
+An opted-in Marketplace MAY provide `.agentctl/agents/codex/config.toml` and `.agentctl/agents/claude-code/settings.json`. During apply, AgentCtl SHALL merge each applicable file into the corresponding isolated local agent home. Marketplace values SHALL be added when missing and SHALL override matching local values; unrelated local values SHALL remain. JSON objects SHALL merge recursively. Marketplace files SHALL remain inside the Marketplace source. Later declared Marketplaces SHALL take precedence over earlier ones. The placeholders `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` SHALL resolve to the canonical project configuration and repository directories before merging. `--target` chooses the project repository directory.
 
 ### Requirement: Resolve profile activation
 
@@ -24,11 +24,11 @@ A profile SHALL declare a matching `id`, a nonempty `name`, and `activation: for
 
 ### Requirement: Persist the project lead's choices
 
-Interactive setup SHALL offer optional profiles at each eligible scope and each of their hook IDs. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.uac/v1.0.0`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Update SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until setup records its ID. Forced profile hooks SHALL be applied on update.
+Interactive config SHALL offer optional profiles at each eligible scope and each of their hook IDs. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.uac/v1.0.0`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Apply SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until config records its ID. Forced profile hooks SHALL be applied on apply.
 
 ### Requirement: Compose instructions and assets
 
-A profile MAY contain `AGENTS.md`, which AgentCtl SHALL append to the managed `AGENTS.md` at its selected scope. Profile `assets` SHALL be safe relative file paths and SHALL be copied into managed checkout storage. Hook commands SHALL receive `AGENTCTL_PROFILE_ROOT` pointing to these files. Owned generated files SHALL be removed on update after a profile or asset is deselected, provided no user changes have occurred.
+A profile MAY contain `AGENTS.md`, which AgentCtl SHALL append to the managed `AGENTS.md` at its selected scope. Profile `assets` SHALL be safe relative file paths and SHALL be copied into managed checkout storage. Hook commands SHALL receive `AGENTCTL_PROFILE_ROOT` pointing to these files. Owned generated files SHALL be removed on apply after a profile or asset is deselected, provided no user changes have occurred.
 
 ### Requirement: Install AI and Git hooks
 
@@ -36,10 +36,10 @@ AgentCtl SHALL accept AI events `SessionStart`, `SessionEnd`, `UserPromptSubmit`
 
 Policy hook commands SHALL run through AgentCtl's hook wrapper and return their exit status. A failing Git hook SHALL stop the corresponding Git operation. AI hook decisions SHALL follow the native agent's supported event and exit semantics. `doctor` SHALL check that managed hook files match the selected profiles; it SHALL NOT claim to have executed every policy check.
 
-### Requirement: Bootstrap through update
+### Requirement: Bootstrap through apply
 
-`agentctl update PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` SHALL initialize a new local workspace from a checked-out private project and a checkout, without offering optional profile choices. An interactive update from an unregistered private project MAY browse for the target. Existing managed workspaces SHALL continue to support `agentctl update` with no arguments.
+`agentctl apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` SHALL initialize a new local workspace from a checked-out private project and a checkout, without offering optional profile choices. An interactive apply from an unregistered private project MAY browse for the target. Existing managed workspaces SHALL continue to support `agentctl apply` with no arguments.
 
 ### Requirement: Terminal selection
 
-Interactive init SHALL offer menus for discrete project choices and Marketplace registration. Interactive setup SHALL offer profile and hook selection, while checkout browsing SHALL support arrow-key directory navigation. Workspace loading without a name SHALL offer an arrow-key selector. Explicit arguments and JSON output SHALL remain usable in noninteractive workflows.
+Interactive config SHALL offer menus for discrete project choices, Marketplace registration, project paths, and profile and hook selection. Checkout browsing during apply SHALL support arrow-key directory navigation. Workspace loading without a name SHALL offer an arrow-key selector. Explicit arguments and JSON output SHALL remain usable in noninteractive workflows.

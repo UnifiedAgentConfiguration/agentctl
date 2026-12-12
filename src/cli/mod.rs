@@ -1,4 +1,4 @@
-use agentctl::{config, console, err, find_executable, project, runtime, workspace, Result};
+use agentctl::{config, console, err, project, runtime, workspace, Result};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -27,35 +27,27 @@ fn print_help() {
     );
     format::heading("Project Configuration");
     command(
-        "init [PROJECT_CONFIG_DIR]",
-        "Create a project configuration template",
-    );
-    command(
         "config [PROJECT_CONFIG_DIR] [--target DIR]",
-        "Edit project configuration and optionally apply it",
+        "Create or edit project configuration and optionally apply it",
     );
     command(
-        "setup [PROJECT_CONFIG_DIR] [--target DIR]",
-        "Clone or bind and configure a code checkout",
+        "apply [PROJECT_CONFIG_DIR] [--target DIR]",
+        "Apply project configuration to a checkout",
     );
-    format::heading("Project Status");
     command("doctor", "Check workspace configuration and managed files");
-    command(
-        "update [PROJECT_CONFIG_DIR] [--target DIR]",
-        "Refresh or bootstrap a checkout from project configuration",
-    );
+    format::heading("Workspaces");
     command(
         "start <codex|claude> [ARGS...]",
         "Launch an agent in the loaded or selected workspace target",
     );
     command(
+        "workspace [COMMAND]",
+        "Load a workspace by default, unload, clean up, or initialize shell integration",
+    );
+    format::heading("Tools");
+    command(
         "upgrade [--tag TAG]",
         "Install the latest AgentCtl release or a selected tag",
-    );
-    format::heading("Workspaces");
-    command(
-        "workspace <COMMAND>",
-        "List, inspect, clean up, load, or unload workspaces",
     );
     format::heading("Options");
     for (option, description) in [
@@ -69,7 +61,7 @@ fn print_help() {
             format::paint(&format!("{option:<COMMAND_WIDTH$}"), Tone::Info, false)
         );
     }
-    println!("\n  Without --target, setup opens a terminal directory browser. Use --target in scripts.\n");
+    println!("\n  Without --target, apply opens a terminal directory browser. Use --target in scripts.\n");
 }
 
 fn parse() -> Result<Args> {
@@ -128,14 +120,6 @@ fn cwd() -> Result<PathBuf> {
     std::env::current_dir().map_err(|e| err(10, format!("Cannot read current directory: {e}")))
 }
 
-fn private_arg(args: &Args, position: usize) -> Result<PathBuf> {
-    if let Some(path) = args.command.get(position) {
-        Ok(PathBuf::from(path))
-    } else {
-        cwd()
-    }
-}
-
 fn selected() -> Result<workspace::Workspace> {
     workspace::discover(&cwd()?)
 }
@@ -145,10 +129,8 @@ mod presentation;
 
 fn run(args: &Args) -> Result<i32> {
     match args.command[0].as_str() {
-        "init" => commands::init::run(args),
         "config" => commands::config::run(args),
-        "setup" => commands::setup::run(args),
-        "update" => commands::update::run(args),
+        "apply" => commands::apply::run(args),
         "upgrade" => commands::upgrade::run(args),
         "start" => commands::start::run(args),
         "doctor" => commands::doctor::run(args),

@@ -10,8 +10,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod tui;
-
 const VERSION: &str = "agentctl.uac/v1.0.0";
 const AI_EVENTS: &[&str] = &[
     "SessionStart",
@@ -422,6 +420,40 @@ pub fn selections(config: &Config) -> Result<Vec<Selection>> {
     Ok(result)
 }
 
+pub fn save_selections(config: &Config, selections: &[Selection]) -> Result<()> {
+    let path = selection_path(config);
+    fs::create_dir_all(path.parent().expect("selection parent"))
+        .map_err(|e| err(14, e.to_string()))?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            return Err(err(
+                14,
+                format!(
+                    "Private selection {} must be a regular file",
+                    path.display()
+                ),
+            ))
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
+    }
+    let bytes = serde_yaml::to_string(&SelectionFile {
+        api_version: VERSION.into(),
+        selections: selections.to_vec(),
+    })
+    .map_err(|e| err(11, e.to_string()))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("selection parent"))
+        .map_err(|e| err(14, format!("Cannot stage profile selection: {e}")))?;
+    temporary
+        .write_all(bytes.as_bytes())
+        .map_err(|e| err(14, format!("Cannot write profile selection: {e}")))?;
+    temporary
+        .persist(&path)
+        .map_err(|e| err(14, format!("Cannot save {}: {}", path.display(), e.error)))?;
+    Ok(())
+}
+
 pub fn sync_manifest_selections(config: &Config) -> Result<()> {
     let current = selections(config)?;
     let mut desired = Vec::new();
@@ -475,96 +507,7 @@ pub fn sync_manifest_selections(config: &Config) -> Result<()> {
             desired.push(selected);
         }
     }
-    let path = selection_path(config);
-    fs::create_dir_all(path.parent().expect("selection parent"))
-        .map_err(|e| err(14, e.to_string()))?;
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
-            return Err(err(
-                14,
-                format!(
-                    "Private selection {} must be a regular file",
-                    path.display()
-                ),
-            ))
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
-    }
-    let bytes = serde_yaml::to_string(&SelectionFile {
-        api_version: VERSION.into(),
-        selections: desired,
-    })
-    .map_err(|e| err(11, e.to_string()))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("selection parent"))
-        .map_err(|e| err(14, format!("Cannot stage profile selection: {e}")))?;
-    temporary
-        .write_all(bytes.as_bytes())
-        .map_err(|e| err(14, format!("Cannot write profile selection: {e}")))?;
-    temporary
-        .persist(&path)
-        .map_err(|e| err(14, format!("Cannot save {}: {}", path.display(), e.error)))?;
-    Ok(())
-}
-
-pub fn configure(config: &Config) -> Result<Vec<String>> {
-    let mut loading = crate::console::tui::Progress::start(
-        "SETUP",
-        &config.manifest.id,
-        &["Load marketplace profiles"],
-    )?;
-    let profiles = catalog(config)?;
-    if let Some(view) = &mut loading {
-        view.note(format!("{} profiles available", profiles.len()))?;
-        view.complete()?;
-    }
-    drop(loading);
-    if profiles.iter().all(|p| p.activation == Activation::Forced) {
-        return Ok(Vec::new());
-    }
-    let previous = selections(config)?;
-    let scopes = std::iter::once(".".to_owned())
-        .chain(config.manifest.project.paths.iter().map(|p| p.path.clone()))
-        .collect::<Vec<_>>();
-    let mut next = tui::select(&profiles, &previous, &scopes, &config.manifest.id)?;
-    next.sort_by(|a, b| {
-        (&a.scope, &a.marketplace, &a.profile).cmp(&(&b.scope, &b.marketplace, &b.profile))
-    });
-    let path = selection_path(config);
-    let bytes = serde_yaml::to_string(&SelectionFile {
-        api_version: VERSION.into(),
-        selections: next.clone(),
-    })
-    .map_err(|e| err(11, e.to_string()))?;
-    fs::create_dir_all(path.parent().expect("selection parent"))
-        .map_err(|e| err(14, e.to_string()))?;
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
-            return Err(err(
-                14,
-                format!(
-                    "Private selection {} must be a regular file",
-                    path.display()
-                ),
-            ))
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
-    }
-    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("selection parent"))
-        .map_err(|e| err(14, format!("Cannot stage profile selection: {e}")))?;
-    temporary
-        .write_all(bytes.as_bytes())
-        .map_err(|e| err(14, format!("Cannot write profile selection: {e}")))?;
-    temporary
-        .persist(&path)
-        .map_err(|e| err(14, format!("Cannot save {}: {}", path.display(), e.error)))?;
-    Ok(vec![format!(
-        "Saved profile selections in {}",
-        path.display()
-    )])
+    save_selections(config, &desired)
 }
 
 pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
@@ -593,7 +536,7 @@ pub fn active(config: &Config) -> Result<Vec<ActiveProfile>> {
     }
     for selection in selected {
         let p = known.get(&(selection.marketplace.as_str(), selection.profile.as_str()))
-            .ok_or_else(|| err(11, format!("Selected profile {} from {} is missing. Run setup to revise private selections.", selection.profile, selection.marketplace)))?;
+            .ok_or_else(|| err(11, format!("Selected profile {} from {} is missing. Run agentctl config to revise private selections.", selection.profile, selection.marketplace)))?;
         if p.activation == Activation::Forced {
             if selection.scope == "." {
                 continue;

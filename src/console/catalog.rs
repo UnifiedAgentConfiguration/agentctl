@@ -1,6 +1,7 @@
 use crate::config::git_source;
 use crate::{err, Result};
 use serde_yaml::Value as Yaml;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,6 +12,7 @@ pub struct MarketplaceInfo {
     pub name: Option<String>,
     pub plugins: Vec<(String, String)>,
     pub profiles: Vec<(String, String, String, bool)>,
+    pub profile_hooks: BTreeMap<String, Vec<(String, String)>>,
     pub skills: Vec<String>,
     pub status: String,
 }
@@ -69,6 +71,20 @@ fn inspect(root: &Path, signature: String) -> MarketplaceInfo {
                                 profile.get("activation").and_then(Yaml::as_str) == Some("forced");
                             info.profiles
                                 .push((id.into(), name.into(), category.into(), forced));
+                            let mut hooks = Vec::new();
+                            for (field, prefix) in [("aiHooks", "ai"), ("gitHooks", "git")] {
+                                if let Some(entries) =
+                                    profile.get(field).and_then(Yaml::as_sequence)
+                                {
+                                    hooks.extend(entries.iter().filter_map(|hook| {
+                                        Some((
+                                            format!("{prefix}:{}", hook.get("id")?.as_str()?),
+                                            hook.get("event")?.as_str()?.to_owned(),
+                                        ))
+                                    }));
+                                }
+                            }
+                            info.profile_hooks.insert(id.into(), hooks);
                         }
                     }
                 }

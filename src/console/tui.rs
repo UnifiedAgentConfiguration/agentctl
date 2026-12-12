@@ -277,6 +277,98 @@ impl Tui {
         }
     }
 
+    pub fn confirm_config(
+        &mut self,
+        tabs: &[&str],
+        active_tab: usize,
+        question: &str,
+        choices: &[&str],
+        workspace: &str,
+        config_dir: &str,
+        status: &str,
+    ) -> Result<Option<usize>> {
+        let options = choices
+            .iter()
+            .map(|choice| (*choice).to_owned())
+            .collect::<Vec<_>>();
+        let mut cursor = 0;
+        loop {
+            self.draw(|frame| {
+                let body = config_shell(
+                    frame,
+                    "config",
+                    "↑↓ Select  ·  Enter Confirm  ·  Esc Back",
+                    workspace,
+                    config_dir,
+                    status,
+                );
+                let content = config_tabs(frame, body, tabs, active_tab);
+                frame.render_widget(Clear, content);
+                frame.render_widget(Block::default().style(Style::default().bg(BG)), content);
+
+                let width = 72.min(content.width.saturating_sub(4)).max(1);
+                let height = (options.len() as u16 + 7)
+                    .min(content.height.saturating_sub(2))
+                    .max(1);
+                let dialog = Rect::new(
+                    content.x + content.width.saturating_sub(width) / 2,
+                    content.y + content.height.saturating_sub(height) / 2,
+                    width,
+                    height,
+                );
+                let block = Block::default()
+                    .title(" SAVE CONFIGURATION ")
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(TEAL))
+                    .style(Style::default().fg(TEXT).bg(PANEL));
+                let inner = block.inner(dialog);
+                frame.render_widget(block, dialog);
+                let content_rows = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([
+                        Constraint::Length(2),
+                        Constraint::Length(1),
+                        Constraint::Min(1),
+                    ])
+                    .split(inner);
+                frame.render_widget(
+                    Paragraph::new(question)
+                        .wrap(Wrap { trim: true })
+                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                    content_rows[0],
+                );
+                let items = options
+                    .iter()
+                    .cloned()
+                    .map(ListItem::new)
+                    .collect::<Vec<_>>();
+                let mut state = ListState::default();
+                state.select(Some(cursor));
+                frame.render_stateful_widget(
+                    List::new(items)
+                        .highlight_symbol("▸ ")
+                        .highlight_style(
+                            Style::default()
+                                .fg(LIME)
+                                .bg(FOCUS)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                        .style(Style::default().fg(TEXT).bg(PANEL)),
+                    content_rows[2],
+                    &mut state,
+                );
+            })?;
+            match self.key()?.code {
+                KeyCode::Up => cursor = cursor.saturating_sub(1),
+                KeyCode::Down => cursor = (cursor + 1).min(options.len().saturating_sub(1)),
+                KeyCode::Enter => return Ok(Some(cursor)),
+                KeyCode::Esc => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
     pub fn prompt(&mut self, label: &str, initial: &str) -> Result<Option<String>> {
         let mut value = initial.chars().collect::<Vec<_>>();
         let mut cursor = value.len();
@@ -511,6 +603,7 @@ pub struct Progress {
     steps: Vec<String>,
     current: usize,
     activity: Vec<String>,
+    finished: Option<String>,
 }
 
 impl Progress {
@@ -525,6 +618,7 @@ impl Progress {
             steps: steps.iter().map(|s| (*s).to_owned()).collect(),
             current: 0,
             activity: Vec::new(),
+            finished: None,
         };
         progress.draw()?;
         Ok(Some(progress))
@@ -536,15 +630,39 @@ impl Progress {
         let steps = self.steps.clone();
         let current = self.current;
         let activity = self.activity.clone();
+        let finished = self.finished.clone();
         self.tui.draw(|frame| {
+            let needs_attention = finished
+                .as_deref()
+                .is_some_and(|status| status.contains("failed") || status.contains("failure"));
             let body = shell(
                 frame,
                 &section,
-                "IN PROGRESS",
-                &format!("{} in progress", section.to_lowercase()),
-                "Progress updates automatically",
+                if needs_attention {
+                    "ATTENTION"
+                } else if finished.is_some() {
+                    "COMPLETE"
+                } else {
+                    "IN PROGRESS"
+                },
+                &format!(
+                    "{}{}",
+                    section.to_lowercase(),
+                    if finished.is_some() {
+                        " complete"
+                    } else {
+                        " in progress"
+                    }
+                ),
+                if finished.is_some() {
+                    "F10 Close  ·  Esc Close"
+                } else {
+                    "Progress updates automatically"
+                },
                 &workspace,
-                &format!("{} / {} complete", current, steps.len()),
+                finished
+                    .as_deref()
+                    .unwrap_or(&format!("{} / {} complete", current, steps.len())),
             );
             let panes = Layout::default()
                 .direction(Direction::Horizontal)
@@ -615,6 +733,18 @@ impl Progress {
     pub fn complete(&mut self) -> Result<()> {
         self.current = self.steps.len();
         self.draw()
+    }
+
+    pub fn finish_and_wait(&mut self, status: impl Into<String>) -> Result<()> {
+        self.current = self.steps.len();
+        self.finished = Some(status.into());
+        self.draw()?;
+        loop {
+            match self.tui.key()?.code {
+                KeyCode::F(10) | KeyCode::Esc => return Ok(()),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -938,6 +1068,20 @@ pub fn config_settings_columns(area: Rect) -> [Rect; 3] {
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage(23),
+            Constraint::Length(2),
+            Constraint::Percentage(23),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .split(area);
+    [columns[0], columns[2], columns[4]]
+}
+
+pub fn config_path_columns(area: Rect) -> [Rect; 3] {
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(27),
             Constraint::Length(2),
             Constraint::Percentage(23),
             Constraint::Length(2),

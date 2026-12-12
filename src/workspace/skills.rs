@@ -117,7 +117,7 @@ fn verify_git_cache(path: &Path, commit: &str) -> Result<()> {
         ],
     )?;
     if !status.is_empty() || git(path, &["rev-parse", "HEAD"])? != commit {
-        return Err(err(11, format!("Managed skill source {} changed. Review and remove that cache entry, then rerun setup.", path.display())));
+        return Err(err(11, format!("Managed skill source {} changed. Review and remove that cache entry, then rerun agentctl apply.", path.display())));
     }
     Ok(())
 }
@@ -165,7 +165,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
                 err(
                     11,
                     format!(
-                        "No installed Git revision recorded for skill {:?}. Run 'agentctl update'.",
+                        "No installed Git revision recorded for skill {:?}. Run 'agentctl apply'.",
                         entry.name
                     ),
                 )
@@ -175,7 +175,7 @@ fn source(config: &Config, entry: &SkillDeclaration, mode: ResolveMode<'_>) -> R
             err(
                 11,
                 format!(
-                    "Cannot read installed Git cache for skill {:?}: {} Run 'agentctl update'.",
+                    "Cannot read installed Git cache for skill {:?}: {} Run 'agentctl apply'.",
                     entry.name, error.message
                 ),
             )
@@ -509,7 +509,7 @@ impl Resolver<'_> {
                     &entry.name,
                     "one available and unambiguous skill",
                     message,
-                    "Correct the skill name or source, then rerun setup.",
+                    "Correct the skill name or source, then rerun agentctl apply.",
                 )
             };
             let key = (

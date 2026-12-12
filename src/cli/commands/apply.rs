@@ -16,13 +16,13 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 ))
             }
             value if value.starts_with('-') => {
-                return Err(err(2, format!("Unknown update option {value}")))
+                return Err(err(2, format!("Unknown apply option {value}")))
             }
             value if private.is_none() => private = Some(PathBuf::from(value)),
             _ => {
                 return Err(err(
                     2,
-                    "Usage: agentctl update [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]",
+                    "Usage: agentctl apply [PROJECT_CONFIG_DIR] [--target PROJECT_REPOSITORY_DIR] [--dry-run]",
                 ))
             }
         }
@@ -40,7 +40,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     if args.json && target_arg.is_none() {
         return Err(err(
             2,
-            "JSON update requires a registered workspace or --target PROJECT_REPOSITORY_DIR.",
+            "JSON apply requires a registered workspace or --target PROJECT_REPOSITORY_DIR.",
         ));
     }
     let target = match target_arg {
@@ -49,7 +49,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     };
     let mut progress = if !args.json && !args.quiet {
         console::tui::Progress::start(
-            "UPDATE",
+            "APPLY",
             &config.manifest.id,
             if dry_run {
                 &[
@@ -72,7 +72,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     };
     let (target, mut changes) = if dry_run {
         if !target.exists() {
-            return Err(err(11, "Update dry run requires an existing checkout."));
+            return Err(err(11, "Apply dry run requires an existing checkout."));
         }
         (config::canonical(&target)?, Vec::new())
     } else {
@@ -85,13 +85,13 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     detail(
         args,
         format!(
-            "Updating checkout {} from {}",
+            "Applying configuration to checkout {} from {}",
             target.display(),
             config.root.display()
         ),
     );
     let current = workspace::preview(&config.root)?;
-    let (updated, copy_changes) = workspace::setup(&current, &target, dry_run)?;
+    let (updated, copy_changes) = workspace::apply(&current, &target, dry_run)?;
     changes.extend(copy_changes);
     if let Some(view) = &mut progress {
         view.note(format!("{} managed changes", changes.len()))?;
@@ -139,8 +139,19 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         }
         let (checks, code) = workspace::doctor_installed(&updated)?;
         if code != 0 {
-            return Err(err(code, format!("Update completed with diagnostic failures: {}. Run 'agentctl doctor' for details.",
-                checks.iter().filter(|check| check.status == "FAIL").map(|check| check.id.as_str()).collect::<Vec<_>>().join(", "))));
+            let failed = checks
+                .iter()
+                .filter(|check| check.status == "FAIL")
+                .map(|check| check.id.as_str())
+                .collect::<Vec<_>>();
+            if let Some(view) = &mut progress {
+                for check in checks.iter().filter(|check| check.status == "FAIL") {
+                    view.note(format!("FAIL {} · {}", check.id, check.message))?;
+                }
+                view.finish_and_wait(format!("{} diagnostic failures", failed.len()))?;
+            }
+            return Err(err(code, format!("Apply completed with diagnostic failures: {}. Run 'agentctl doctor' for details.",
+                failed.join(", "))));
         }
         detail(
             args,
@@ -151,12 +162,26 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         }
     }
     if let Some(view) = &mut progress {
-        view.complete()?;
+        let visible_changes = 10;
+        for change in changes.iter().take(visible_changes) {
+            view.note(change.clone())?;
+        }
+        if changes.len() > visible_changes {
+            view.note(format!(
+                "… and {} more changes",
+                changes.len() - visible_changes
+            ))?;
+        }
+        view.finish_and_wait(if dry_run {
+            "Preview complete"
+        } else {
+            "Changes applied"
+        })?;
     }
     drop(progress);
     emit(
         args,
-        "update",
+        "apply",
         json!({"workspace": updated.project_id, "target": updated.target_root,
         "dryRun": dry_run, "changes": changes}),
         0,

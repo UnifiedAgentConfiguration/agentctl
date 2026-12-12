@@ -139,6 +139,7 @@ pub fn normalize_manifest(mut value: Value) -> Value {
 pub fn public_manifest(value: Value) -> Value {
     let mut value = normalize_manifest(value);
     let Some(root) = value.as_mapping_mut() else {
+        omit_unset_values(&mut value);
         return value;
     };
     if let Some(agents) = root
@@ -185,6 +186,7 @@ pub fn public_manifest(value: Value) -> Value {
         .get_mut(yaml_key("project"))
         .and_then(Value::as_mapping_mut)
     else {
+        omit_unset_values(&mut value);
         return value;
     };
     let environment = project.remove(yaml_key("environmentVariables"));
@@ -265,7 +267,26 @@ pub fn public_manifest(value: Value) -> Value {
     }
     ordered.extend(previous);
     *root = ordered;
+    omit_unset_values(&mut value);
     value
+}
+
+fn omit_unset_values(value: &mut Value) {
+    match value {
+        Value::Mapping(map) => {
+            for child in map.values_mut() {
+                omit_unset_values(child);
+            }
+            map.retain(|_, child| !child.is_null());
+        }
+        Value::Sequence(items) => {
+            for child in items.iter_mut() {
+                omit_unset_values(child);
+            }
+            items.retain(|child| !child.is_null());
+        }
+        _ => {}
+    }
 }
 
 fn validate_vars(vars: &[EnvVar], location: &str, source: &ConfigSource<'_>) -> Result<()> {
@@ -498,7 +519,7 @@ pub fn load(root: &Path) -> Result<Config> {
                 field: None,
                 expected: Some("an existing project configuration directory".into()),
                 found: Some(root.display().to_string()),
-                help: Some("Create the directory with agentctl init, or pass the correct project configuration path.".into()),
+                help: Some("Create the directory and run agentctl config to create a project configuration, or pass the correct project configuration path.".into()),
             })
     })?;
     let path = root.join("project.yaml");
@@ -512,7 +533,7 @@ pub fn load(root: &Path) -> Result<Config> {
                 expected: Some("a readable private project.yaml file".into()),
                 found: Some(e.to_string()),
                 help: Some(format!(
-                    "Run 'agentctl init {}' to create a template, or check file permissions.",
+                    "Run 'agentctl config {}' to create a project configuration, or check file permissions.",
                     root.display()
                 )),
             })

@@ -33,13 +33,13 @@ pub(super) fn loadable() -> Result<Vec<Workspace>> {
     if entries.is_empty() {
         return Err(err(
             10,
-            "No loadable workspaces found. Run 'agentctl workspace list' to inspect registrations.",
+            "No loadable workspaces found. Run 'agentctl apply' to register a workspace.",
         ));
     }
     Ok(entries)
 }
 
-pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
+pub(super) fn pick(entries: &[Workspace]) -> Result<Option<usize>> {
     let mut tui = console::tui::Tui::new()?;
     let mut cursor = 0usize;
     loop {
@@ -51,6 +51,13 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
         let declared = config::load(&selected.config_root).ok();
         let details = vec![
             format!("ID                  {}", selected.project_id),
+            format!(
+                "Name                {}",
+                declared
+                    .as_ref()
+                    .map(|config| config.manifest.name.as_str())
+                    .unwrap_or("Unavailable")
+            ),
             format!("Config directory    {}", selected.config_root.display()),
             format!("Repository          {}", selected.repository_source),
             format!(
@@ -78,6 +85,10 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
                     })
                     .unwrap_or("Unavailable")
             ),
+            format!(
+                "Project paths       {}",
+                selected.project_roots.len().saturating_sub(1)
+            ),
         ];
         tui.draw(|frame| {
             let body = console::tui::shell(
@@ -85,7 +96,7 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
                 "WORKSPACE LOAD",
                 "SELECT WORKSPACE",
                 "Which workspace do you want to load?",
-                "↑↓ Select workspace  ·  Enter Load  ·  Esc Cancel",
+                "↑↓ Navigate  ·  Enter Load  ·  F10 / Esc Exit",
                 &selected.project_id,
                 &format!("{} workspaces", entries.len()),
             );
@@ -96,8 +107,8 @@ pub(super) fn pick(entries: &[Workspace]) -> Result<usize> {
         match tui.key()?.code {
             KeyCode::Up => cursor = cursor.saturating_sub(1),
             KeyCode::Down => cursor = (cursor + 1).min(entries.len() - 1),
-            KeyCode::Enter => return Ok(cursor),
-            KeyCode::Esc => return Err(err(2, "Workspace selection cancelled.")),
+            KeyCode::Enter => return Ok(Some(cursor)),
+            KeyCode::Esc | KeyCode::F(10) => return Ok(None),
             _ => {}
         }
     }

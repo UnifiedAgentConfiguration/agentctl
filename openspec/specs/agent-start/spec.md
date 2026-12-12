@@ -12,7 +12,7 @@ Wrap native Codex and Claude CLI calls while selecting the code root, project-wi
 
 AgentCtl SHALL find the Git worktree root from the invocation directory. Without a Git worktree it SHALL use the nearest instruction directory, then the invocation directory. The managed home SHALL be keyed to the canonical code root and native agent, so root and path starts share project-wide plugins. The canonical invocation directory SHALL select the nearest configured project path for environment variables and skills. A start inside one configured project path SHALL run the native process from that path. A root start SHALL run at the repository root for cross-path coordination. Start SHALL validate installed Git skills from their recorded revision and local cache without fetching their sources.
 
-A managed start SHALL validate the installed Marketplace revision and cached skill content without fetching a Git source. An unavailable remote SHALL not prevent starting a previously valid setup. `setup` and `doctor` MAY fetch the declared ref to detect upstream changes; an edited or missing local cache SHALL still block start.
+A managed start SHALL validate the installed Marketplace revision and cached skill content without fetching a Git source. An unavailable remote SHALL not prevent starting a previously valid managed workspace. `apply` and `doctor` MAY fetch the declared ref to detect upstream changes; an edited or missing local cache SHALL still block start.
 
 #### Scenario: Start from a monorepo project path
 

@@ -27,7 +27,7 @@ pub(super) fn lock_project_home(directory: &Path) -> Result<File> {
     let locks = home()?.join(".agentctl/state/runtime-locks");
     let path = locks.join(dir_hash(directory)?);
     let error = |e| {
-        err(19, format!("Cannot lock managed agent homes for {}: {e}. Retry after any other setup finishes.", directory.display()))
+        err(19, format!("Cannot lock managed agent homes for {}: {e}. Retry after any other AgentCtl operation finishes.", directory.display()))
     };
     fs::create_dir_all(&locks).map_err(error)?;
     let file = OpenOptions::new()

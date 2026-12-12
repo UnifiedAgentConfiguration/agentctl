@@ -26,10 +26,8 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
         return;
     }
     match command {
-        "init" | "config" | "setup" | "update" | "workspace cleanup" => changes(command, &data),
+        "config" | "apply" | "workspace cleanup" => changes(command, &data),
         "doctor" => doctor(&data),
-        "workspace info" => workspace(&data),
-        "workspace list" => workspace_list(&data),
         _ => println!(
             "{}",
             serde_json::to_string_pretty(&data).expect("serialize output")
@@ -39,14 +37,12 @@ pub(super) fn emit(args: &Args, command: &str, data: Value, code: i32) {
 
 fn changes(command: &str, data: &Value) {
     let title = match (command, data["dryRun"].as_bool()) {
-        ("init", _) => "Private project initialized",
         ("config", _) => "Project configuration saved",
-        ("setup", Some(true)) => "Workspace setup preview",
-        ("update", Some(true)) => "Workspace update preview",
-        ("update", _) => "Workspace update complete",
+        ("apply", Some(true)) => "Workspace apply preview",
+        ("apply", _) => "Workspace apply complete",
         ("workspace cleanup", Some(true)) => "Workspace cleanup preview",
         ("workspace cleanup", _) => "Workspace cleanup complete",
-        _ => "Workspace setup complete",
+        _ => "Workspace apply complete",
     };
     format::heading(title);
     if let Some(directory) = data["directory"].as_str().or(data["target"].as_str()) {
@@ -124,62 +120,6 @@ fn doctor(data: &Value) {
             false
         )
     );
-    println!();
-}
-
-fn workspace(data: &Value) {
-    format::heading("Workspace");
-    let value = &data["workspace"];
-    for (label, key) in [
-        ("Project", "projectId"),
-        ("Config Dir", "configRoot"),
-        ("Repository", "repositorySource"),
-        ("Target Dir", "targetRoot"),
-    ] {
-        if let Some(text) = value[key].as_str() {
-            format::labeled(label, text, false);
-        }
-    }
-    if let Some(roots) = value["projectRoots"].as_array() {
-        format::labeled("Paths", &roots.len().saturating_sub(1).to_string(), false);
-    }
-    if let Some(agents) = data["agents"].as_array() {
-        format::heading("Native agents");
-        for agent in agents {
-            let name = agent["id"].as_str().unwrap_or("unknown");
-            let configured = match agent["configured"].as_bool() {
-                Some(true) => "configured",
-                Some(false) => "not configured",
-                None => "configuration unavailable",
-            };
-            let executable = agent["executable"].as_str().unwrap_or("not found on PATH");
-            format::labeled(name, &format!("{configured}; {executable}"), false);
-        }
-    }
-    println!();
-}
-
-fn workspace_list(data: &Value) {
-    format::heading("Registered workspaces");
-    let entries = data["workspaces"].as_array().expect("workspaces");
-    if entries.is_empty() {
-        format::warning("No workspaces registered. Run 'agentctl setup' to register one.");
-    }
-    for entry in entries {
-        let name = entry["projectId"].as_str().unwrap_or("unknown");
-        let private = entry["configRoot"].as_str().unwrap_or("unknown");
-        let target = entry["targetRoot"].as_str().unwrap_or("not set up");
-        format::success(name);
-        format::labeled("ID", entry["id"].as_str().unwrap_or("unknown"), false);
-        format::labeled("Private", private, false);
-        if entry["privateExists"] == false {
-            format::warning("Private directory is missing");
-        }
-        format::labeled("Checkout", target, false);
-        if entry["checkoutExists"] == false {
-            format::warning("Checkout directory is missing");
-        }
-    }
     println!();
 }
 

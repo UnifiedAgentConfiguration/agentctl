@@ -13,12 +13,15 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         Ok(id) => entries
             .into_iter()
             .find(|entry| entry.id == id)
-            .ok_or_else(|| err(10, format!("Loaded workspace {id} is not available. Run 'agentctl workspace list' or load another workspace.")))?,
+            .ok_or_else(|| err(10, format!("Loaded workspace {id} is not available. Run 'agentctl workspace' to choose another workspace.")))?,
         Err(_) => {
             if args.json {
-                return Err(err(2, "No workspace is loaded. Select one interactively with 'agentctl workspace load' before using --json start."));
+                return Err(err(2, "No workspace is loaded. Select one with 'agentctl workspace' before using --json start."));
             }
-            entries[workspace_selector::pick(&entries)?].clone()
+            let Some(index) = workspace_selector::pick(&entries)? else {
+                return Err(err(2, "Workspace selection cancelled."));
+            };
+            entries[index].clone()
         }
     };
     let root = workspace.target_root.as_ref().expect("loadable checkout");

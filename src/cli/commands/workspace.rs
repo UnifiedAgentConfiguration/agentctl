@@ -1,10 +1,10 @@
 use super::super::*;
-use super::{update, workspace_selector, workspace_shell};
+use super::{apply, workspace_selector, workspace_shell};
 
 fn shell_arg(args: &Args, start: usize) -> Result<(Vec<&str>, workspace_shell::Shell)> {
     let tail = &args.command[start..];
     let Some(index) = tail.iter().position(|part| part == "--shell") else {
-        return Err(err(2, "Workspace load and unload need shell integration. Run 'agentctl workspace shell-init' for setup instructions."));
+        return Err(err(2, "Workspace load and unload need shell integration. Run 'agentctl workspace shell-init' for command instructions."));
     };
     if index + 2 != tail.len() {
         return Err(err(
@@ -20,7 +20,14 @@ fn load(args: &Args) -> Result<i32> {
     if args.json {
         return Err(err(2, "Workspace load emits shell commands. Use the shell-init integration instead of --json."));
     }
-    let (names, shell) = shell_arg(args, 2)?;
+    let (names, shell) = shell_arg(
+        args,
+        if args.command.get(1).is_some_and(|s| s == "load") {
+            2
+        } else {
+            1
+        },
+    )?;
     if names.len() > 1 {
         return Err(err(2, "Usage: agentctl workspace load [NAME]"));
     }
@@ -33,11 +40,14 @@ fn load(args: &Args) -> Result<i32> {
                 .collect::<Vec<_>>();
             match matches.as_slice() {
                 [entry] => *entry,
-                [] => return Err(err(10, format!("Workspace '{name}' is not loadable. Run 'agentctl workspace list'."))),
-                _ => return Err(err(10, format!("Workspace name '{name}' is ambiguous. Use its ID from 'agentctl workspace list'."))),
+                [] => return Err(err(10, format!("Workspace '{name}' is not loadable. Run 'agentctl workspace' to choose an available workspace."))),
+                _ => return Err(err(10, format!("Workspace name '{name}' is ambiguous. Use its unique ID."))),
             }
         }
-        None => &entries[workspace_selector::pick(&entries)?],
+        None => match workspace_selector::pick(&entries)? {
+            Some(index) => &entries[index],
+            None => return Ok(0),
+        },
     };
     let checkout = selected.target_root.as_ref().expect("loadable checkout");
     let mut progress = console::tui::Progress::start(
@@ -48,24 +58,24 @@ fn load(args: &Args) -> Result<i32> {
             "Prepare shell environment",
         ],
     )?;
-    let update_args = Args {
+    let apply_args = Args {
         json: false,
         quiet: true,
         command: vec![
-            "update".into(),
+            "apply".into(),
             selected.config_root.display().to_string(),
             "--target".into(),
             checkout.display().to_string(),
         ],
     };
-    update::run(&update_args)?;
+    apply::run(&apply_args)?;
     if let Some(view) = &mut progress {
-        view.note("Target updated and rules applied")?;
+        view.note("Target refreshed and rules applied")?;
         view.advance()?;
     }
     let config = config::load(&selected.config_root)?;
     let refreshed = workspace::get(&selected.config_root)?
-        .ok_or_else(|| err(10, "Workspace registration disappeared during update"))?;
+        .ok_or_else(|| err(10, "Workspace registration disappeared during apply"))?;
     let shell_code = workspace_shell::load(shell, &refreshed, &config, checkout)?;
     if let Some(view) = &mut progress {
         view.note("Shell environment prepared")?;
@@ -73,7 +83,7 @@ fn load(args: &Args) -> Result<i32> {
     }
     drop(progress);
     print!("{shell_code}");
-    eprintln!("Workspace '{}' loaded and updated.", refreshed.project_id);
+    eprintln!("Workspace '{}' loaded and applied.", refreshed.project_id);
     Ok(0)
 }
 
@@ -91,6 +101,8 @@ fn unload(args: &Args) -> Result<i32> {
 
 pub(crate) fn run(args: &Args) -> Result<i32> {
     match args.command.get(1).map(String::as_str) {
+        None if args.command.len() == 1 => load(args),
+        Some("--shell") => load(args),
         Some("shell-init") if args.command.len() == 2 && !args.json => {
             print!("{}", workspace_shell::instructions());
             Ok(0)
@@ -102,26 +114,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         }
         Some("load") => load(args),
         Some("unload") => unload(args),
-        Some("list") if args.command.len() == 2 => {
-            let entries = workspace::list()?
-                .into_iter()
-                .map(|entry| {
-                    let status = workspace::path_status(&entry)?;
-                    let mut value = serde_json::to_value(entry)
-                        .map_err(|error| err(1, format!("Cannot serialize workspace: {error}")))?;
-                    value.as_object_mut().expect("workspace object").extend(
-                        serde_json::to_value(status)
-                            .expect("path status object")
-                            .as_object()
-                            .expect("path status object")
-                            .clone(),
-                    );
-                    Ok(value)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            emit(args, "workspace list", json!({"workspaces": entries}), 0);
-            Ok(0)
-        }
         Some("cleanup")
             if args.command.len() == 2
                 || (args.command.len() == 3 && args.command[2] == "--dry-run") =>
@@ -133,8 +125,8 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                     "Local registry",
                     &[
                         "Read workspace registry",
-                        "Inspect paths and reconcile registrations",
-                        "Summarize result",
+                        "Check paths and remove stale registrations",
+                        "Summarize cleanup",
                     ],
                 )?
             } else {
@@ -151,11 +143,6 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                 stage += 1;
                 Ok(())
             })?;
-            if let Some(view) = &mut progress {
-                view.note(format!("{} stale registrations", removed.len()))?;
-                view.complete()?;
-            }
-            drop(progress);
             let changes = removed
                 .iter()
                 .map(|entry| {
@@ -172,6 +159,21 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
                     )
                 })
                 .collect::<Vec<_>>();
+            if let Some(view) = &mut progress {
+                for change in &changes {
+                    view.note(change.clone())?;
+                }
+                let status = if removed.is_empty() {
+                    "No stale registrations".to_owned()
+                } else if dry_run {
+                    format!("{} stale registrations found", removed.len())
+                } else {
+                    format!("{} registrations removed", removed.len())
+                };
+                view.note(status.clone())?;
+                view.finish_and_wait(status)?;
+            }
+            drop(progress);
             emit(
                 args,
                 "workspace cleanup",
@@ -180,34 +182,9 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             );
             Ok(0)
         }
-        Some("info") if args.command.len() == 2 => {
-            let current = selected()?;
-            let declared = config::load(&current.config_root)
-                .ok()
-                .map(|config| config.manifest.agents);
-            let agents = ["codex", "claude"]
-                .into_iter()
-                .map(|native| {
-                    let configured = declared.as_ref().map(|agents| {
-                        agents.iter().any(|agent| {
-                            agent == native || (native == "claude" && agent == "claude-code")
-                        })
-                    });
-                    json!({"id": native, "configured": configured,
-                        "executable": find_executable(native)})
-                })
-                .collect::<Vec<_>>();
-            emit(
-                args,
-                "workspace info",
-                json!({"workspace": current, "agents": agents}),
-                0,
-            );
-            Ok(0)
-        }
         _ => Err(err(
             2,
-            "Use 'agentctl workspace list|info|cleanup|load|unload|shell-init'.",
+            "Use 'agentctl workspace' to load a workspace, or 'agentctl workspace cleanup|unload|shell-init'.",
         )),
     }
 }

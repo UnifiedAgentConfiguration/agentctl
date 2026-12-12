@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Define the `project.yaml` contract. The private repository contains portable relative project paths and source references; the developer's checkout path is stored locally by setup.
+Define the `project.yaml` contract. The private repository contains portable relative project paths and source references; the developer's checkout path is stored locally by apply.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ Enabled Arc42 and ADR directories SHALL be linked to each configured checkout pr
 #### Scenario: Project-wide plugin
 
 - **WHEN** `plugins` declares `spring-boot@team-catalog`
-- **THEN** setup installs it once in the managed agent home shared by all starts in that repository
+- **THEN** apply installs it once in the managed agent home shared by all starts in that repository
 
 ### Requirement: Accept explicit Git and marketplace sources
 
@@ -46,12 +46,12 @@ Each Marketplace MAY set `agentctl: true` to opt in to profile metadata. `artefa
 
 Project and path `profiles` SHALL contain `id: profile@marketplace-name` entries. The Marketplace name identifies a declared Marketplace; profile selection at root is global, while selection under a path is local to that path. Hook selections MAY remain in the private selection file.
 
-Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During setup, the named marketplace SHALL exist among the native names registered for that agent. Each skill SHALL specify `type: github|remote|local`, a matching `source`, and the skill frontmatter `name`. Git skills MAY set a separate `ref` if `source` does not already contain one; local skills SHALL NOT set `ref`. A local skill source SHALL be absolute or relative to `project.yaml`. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory.
+Marketplace and plugin `agents` lists SHALL be subsets of declared agents. Omitting such a list applies it to all declared agents. A plugin `id` SHALL use the native `plugin@marketplace` selector; a separate `marketplace` field SHALL be rejected. During apply, the named marketplace SHALL exist among the native names registered for that agent. Each skill SHALL specify `type: github|remote|local`, a matching `source`, and the skill frontmatter `name`. Git skills MAY set a separate `ref` if `source` does not already contain one; local skills SHALL NOT set `ref`. A local skill source SHALL be absolute or relative to `project.yaml`. Environment variable keys SHALL be unique within their segment and valid process variable names; scalar values SHALL be converted to strings. Project and sparse paths SHALL be safe relative paths. `project.paths[].path` SHALL name a subdirectory.
 
 #### Scenario: Plugin names an absent native marketplace
 
 - **WHEN** a project plugin uses `frontend-react@team-market` but the configured sources register another native name
-- **THEN** setup fails and names the plugin, missing native name, and names that were registered
+- **THEN** apply fails and names the plugin, missing native name, and names that were registered
 
 ### Requirement: Manifest example
 

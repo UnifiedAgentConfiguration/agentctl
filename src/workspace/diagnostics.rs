@@ -52,7 +52,7 @@ fn check_workspace(
         return Ok((
             vec![Check::fail(
                 "workspace.target",
-                "Run agentctl setup --target <repo>",
+                "Run agentctl apply --target <repo>",
             )],
             17,
         ));
@@ -61,12 +61,12 @@ fn check_workspace(
     checks.push(Check::new(
         "workspace.source",
         repository_source(&config)? == workspace.repository_source,
-        "Repository source matches workspace state. Run agentctl update after correcting the checkout origin or project.repository.",
+        "Repository source matches workspace state. Run agentctl apply after correcting the checkout origin or project.repository.",
     ));
     checks.push(Check::new(
         "workspace.manifest",
         config.digest == workspace.manifest_digest && profiles::selection_digest(&config)? == workspace.profile_selection_digest,
-        "Project manifest and private profile selection match installed state. Run agentctl update after editing private configuration.",
+        "Project manifest and private profile selection match installed state. Run agentctl apply after editing private configuration.",
     ));
     checks.push(Check::new(
         "repository.origin",
@@ -113,7 +113,7 @@ fn check_workspace(
         "workspace.layout",
         roots == workspace.project_roots && expected == workspace.links && copies == workspace.copies
             && resolved.selections == workspace.selections && active_profiles == workspace.active_profiles && workspace.generated.is_empty(),
-        "Project paths, standalone skills, copied files, and specification links match workspace state. Run agentctl update after changes.",
+        "Project paths, standalone skills, copied files, and specification links match workspace state. Run agentctl apply after changes.",
     ));
     for selection in &resolved.selections {
         let recorded = workspace
@@ -124,7 +124,7 @@ fn check_workspace(
             checks.push(Check::new(
                 format!("skills.{}.{}", selection.path, skill.name),
                 recorded.and_then(|prior| prior.skills.get(&skill.name)) == Some(skill),
-                format!("Skill {} in {} matches {}. Review source changes and run agentctl update if this fails.", skill.name, selection.path, skill.source.display()),
+                format!("Skill {} in {} matches {}. Review source changes and run agentctl apply if this fails.", skill.name, selection.path, skill.source.display()),
             ));
         }
     }
@@ -138,7 +138,7 @@ fn check_workspace(
             format!("link.{}", link.relative.display()),
             ok,
             format!(
-                "Managed link {} points to {} and is Git-excluded. Run agentctl update if it fails.",
+                "Managed link {} points to {} and is Git-excluded. Run agentctl apply if it fails.",
                 link.target.display(),
                 link.source.display()
             ),
@@ -169,7 +169,7 @@ fn check_workspace(
             && executable;
         checks.push(Check::new(
             format!("copy.{}", relative.display()), ok,
-            format!("Managed copy {} matches its source and is Git-excluded. Review the file and run agentctl update if it fails.", file.path.display()),
+            format!("Managed copy {} matches its source and is Git-excluded. Review the file and run agentctl apply if it fails.", file.path.display()),
         ));
     }
     if let Some(hooks_path) = &workspace.git_hooks_path {
@@ -185,7 +185,7 @@ fn check_workspace(
         checks.push(Check::new(
             "git.hooksPath",
             current.as_deref() == hooks_path.to_str(),
-            "Git worktree uses the AgentCtl hook directory. Run agentctl update to restore it.",
+            "Git worktree uses the AgentCtl hook directory. Run agentctl apply to restore it.",
         ));
     }
     progress("Check native agent registrations")?;
@@ -198,19 +198,19 @@ fn check_workspace(
         if crate::find_executable(native).is_none() {
             checks.push(Check::skip(
                 format!("agent.{native}"),
-                format!("Native {native} CLI is not available on PATH. Install it, then run 'agentctl update' to configure {agent}."),
+                format!("Native {native} CLI is not available on PATH. Install it, then run 'agentctl apply' to configure {agent}."),
             ));
             continue;
         }
         checks.push(Check::new(
             format!("marketplace.{native}"),
             crate::runtime::marketplaces_current(native, target, &config),
-            format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentctl update if this fails.", target.display()),
+            format!("Configured {native} marketplaces are registered for {}. Review native Marketplace state and run agentctl apply if this fails.", target.display()),
         ));
         checks.push(Check::new(
             format!("plugins.{native}"),
             crate::runtime::plugins_current(native, target, target, &config),
-            format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentctl update if this fails.", target.display()),
+            format!("Configured project-wide {native} plugins are installed for {}. Review native plugin state and version constraints, then run agentctl apply if this fails.", target.display()),
         ));
         if native == "claude" {
             checks.push(Check::new(

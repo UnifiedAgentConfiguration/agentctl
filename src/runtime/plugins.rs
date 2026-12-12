@@ -128,7 +128,7 @@ pub fn sync_plugins(
             .expect("validated plugin selector")
             .1;
         if !names.contains(market) {
-            return Err(err(12, format!("Plugin '{}' requires native {agent} marketplace '{market}', but the configured sources registered [{}]. Check the marketplace manifest's name or plugin id, then rerun setup.", plugin.id, names.iter().cloned().collect::<Vec<_>>().join(", "))));
+            return Err(err(12, format!("Plugin '{}' requires native {agent} marketplace '{market}', but the configured sources registered [{}]. Check the marketplace manifest's name or plugin id, then rerun agentctl apply.", plugin.id, names.iter().cloned().collect::<Vec<_>>().join(", "))));
         }
     }
     let marker = plugin_marker(agent, directory)?;
@@ -146,11 +146,11 @@ pub fn sync_plugins(
     };
     let keys: Vec<String> = desired.iter().map(|p| plugin_key(p)).collect();
     if !keys.starts_with(&applied.iter().map(|p| p.key.clone()).collect::<Vec<_>>()) {
-        return Err(err(12, format!("Plugin declarations changed for {agent} in {}. Remove managed home {} and plugin state {} before setup.", directory.display(), agent_home(agent, directory)?.display(), marker.display())));
+        return Err(err(12, format!("Plugin declarations changed for {agent} in {}. Remove managed home {} and plugin state {} before running agentctl apply.", directory.display(), agent_home(agent, directory)?.display(), marker.display())));
     }
     if applied.len() == desired.len() {
         if !plugins_current(agent, directory, project_root, config) {
-            return Err(err(12, format!("A recorded {agent} plugin is missing or has a different version in native home {}. Remove state {} after reviewing the home, then rerun setup.", agent_home(agent, directory)?.display(), marker.display())));
+            return Err(err(12, format!("A recorded {agent} plugin is missing or has a different version in native home {}. Remove state {} after reviewing the home, then rerun agentctl apply.", agent_home(agent, directory)?.display(), marker.display())));
         }
         return Ok(Vec::new());
     }

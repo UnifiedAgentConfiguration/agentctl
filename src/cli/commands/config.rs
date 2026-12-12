@@ -1,6 +1,66 @@
 use super::super::*;
-use super::update;
+use super::apply;
+use serde_yaml::Value;
 use std::fs;
+use std::path::Path;
+
+fn prepare_specification_root(root: &Path, text: &str) -> Result<()> {
+    let parsed = serde_yaml::from_str::<Value>(text)
+        .map_err(|error| err(11, format!("Cannot parse project.yaml: {error}")))?;
+    let normalized = config::normalize_manifest(parsed);
+    let Some(specification) = normalized
+        .as_mapping()
+        .and_then(|root| root.get(Value::String("project".into())))
+        .and_then(Value::as_mapping)
+        .and_then(|project| project.get(Value::String("specification".into())))
+        .and_then(Value::as_mapping)
+    else {
+        return Ok(());
+    };
+    if specification
+        .get(Value::String("enabled".into()))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return Ok(());
+    }
+    let path = specification
+        .get(Value::String("path".into()))
+        .and_then(Value::as_str)
+        .unwrap_or("openspec");
+    let directory = root.join(config::safe_relative(path, "specification path")?);
+    fs::create_dir_all(&directory).map_err(|error| {
+        err(
+            11,
+            format!("Cannot create {}: {error}", directory.display()),
+        )
+    })?;
+    let system = specification
+        .get(Value::String("type".into()))
+        .and_then(Value::as_str)
+        .unwrap_or("openspec");
+    if system == "openspec" {
+        fs::create_dir_all(directory.join("specs")).map_err(|error| {
+            err(
+                11,
+                format!(
+                    "Cannot create {}: {error}",
+                    directory.join("specs").display()
+                ),
+            )
+        })?;
+        let config_file = directory.join("config.yaml");
+        if !config_file.exists() {
+            fs::write(&config_file, "schema: spec-driven\n").map_err(|error| {
+                err(
+                    11,
+                    format!("Cannot create {}: {error}", config_file.display()),
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn run(args: &Args) -> Result<i32> {
     let mut root = None;
@@ -38,26 +98,24 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             .map_err(|e| err(11, format!("Cannot create {}: {e}", root.display())))?;
     }
     let root = config::canonical(&root)?;
+    for relative in ["instructions", "skills"] {
+        fs::create_dir_all(root.join(relative))
+            .map_err(|e| err(11, format!("Cannot create default {relative}: {e}")))?;
+    }
+    let instructions = root.join("instructions/AGENTS.md");
+    if !instructions.exists() {
+        fs::write(&instructions, "# Project instructions\n")
+            .map_err(|e| err(11, format!("Cannot create {}: {e}", instructions.display())))?;
+    }
     if !root.join("project.yaml").exists() {
-        for relative in [
-            "openspec/specs",
-            "docs/arc42",
-            "docs/adrs",
-            "instructions",
-            "skills",
-        ] {
+        for relative in ["docs/arc42", "docs/adrs"] {
             fs::create_dir_all(root.join(relative))
                 .map_err(|e| err(11, format!("Cannot create default {relative}: {e}")))?;
-        }
-        let config_file = root.join("openspec/config.yaml");
-        if !config_file.exists() {
-            fs::write(&config_file, "schema: spec-driven\n")
-                .map_err(|e| err(11, format!("Cannot create {}: {e}", config_file.display())))?;
-        }
-        let instructions = root.join("instructions/AGENTS.md");
-        if !instructions.exists() {
-            fs::write(&instructions, "# Project instructions\n")
-                .map_err(|e| err(11, format!("Cannot create {}: {e}", instructions.display())))?;
+            let marker = root.join(relative).join(".gitkeep");
+            if !marker.exists() {
+                fs::write(&marker, "")
+                    .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
+            }
         }
     }
     let target = target.or_else(|| {
@@ -69,6 +127,7 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
     let Some(result) = console::config_screen::run(&root, target)? else {
         return Ok(0);
     };
+    prepare_specification_root(&root, &result.yaml)?;
     let proposed = config::validate_text(&root, &result.yaml)?;
     if let Some(documentation) = &proposed.manifest.project.documentation {
         for document in [&documentation.arc42, &documentation.adr] {
@@ -78,6 +137,11 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
             let directory = root.join(config::safe_relative(&document.path, "documentation path")?);
             fs::create_dir_all(&directory)
                 .map_err(|e| err(11, format!("Cannot create {}: {e}", directory.display())))?;
+            let marker = directory.join(".gitkeep");
+            if !marker.exists() {
+                fs::write(&marker, "")
+                    .map_err(|e| err(11, format!("Cannot create {}: {e}", marker.display())))?;
+            }
             if !config::inside(&config::canonical(&directory)?, &root) {
                 return Err(err(
                     11,
@@ -112,26 +176,55 @@ pub(crate) fn run(args: &Args) -> Result<i32> {
         }
         return Err(error);
     }
-    if result.configure_profiles {
+    if result.configure_profiles || !result.profile_hooks.is_empty() {
         let current = config::load(&root)?;
-        agentctl::profiles::sync_manifest_selections(&current)?;
+        if result.configure_profiles {
+            agentctl::profiles::sync_manifest_selections(&current)?;
+        }
+        if !result.profile_hooks.is_empty() {
+            let mut selections = agentctl::profiles::selections(&current)?;
+            for update in &result.profile_hooks {
+                let Some((profile_id, marketplace_id)) = update.profile.split_once('@') else {
+                    continue;
+                };
+                let Some(marketplace) = current.manifest.marketplaces.iter().find(|market| {
+                    market
+                        .source
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&market.source)
+                        .trim_end_matches(".git")
+                        == marketplace_id
+                }) else {
+                    continue;
+                };
+                if let Some(selection) = selections.iter_mut().find(|selection| {
+                    selection.scope == update.scope
+                        && selection.profile == profile_id
+                        && selection.marketplace == marketplace.source
+                }) {
+                    selection.hooks = update.hooks.clone();
+                }
+            }
+            agentctl::profiles::save_selections(&current, &selections)?;
+        }
     }
     if result.apply {
         let target = result
             .target
             .as_ref()
             .ok_or_else(|| err(2, "Select a target directory before applying"))?;
-        let update_args = Args {
+        let apply_args = Args {
             json: false,
             quiet: args.quiet,
             command: vec![
-                "update".into(),
+                "apply".into(),
                 root.display().to_string(),
                 "--target".into(),
                 target.display().to_string(),
             ],
         };
-        update::run(&update_args)?;
+        apply::run(&apply_args)?;
         if !args.quiet {
             console::format::success(format!("Saved {}", manifest.display()));
         }

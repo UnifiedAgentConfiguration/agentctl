@@ -4,22 +4,17 @@
 
 ## Purpose
 
-Make setup, update, start, and state inspection understandable and actionable in English. The inspection commands are `doctor` and `workspace list|info|cleanup`.
+Make project configuration, apply, start, workspace selection, and cleanup understandable and actionable in English.
 
 ### Requirement: Organize command help
 
-Running `agentctl` without arguments SHALL display help and exit successfully. Help SHALL group `init` and `setup` under Project Configuration; `doctor`, `update`, `start`, and `upgrade` under Project Status; and `workspace` under Workspaces. The redundant `status` and `agent` commands and global `--workspace` option SHALL not be offered. Workspace selection for context-sensitive commands SHALL follow the current directory.
-
-#### Scenario: Inspect configured agents
-
-- **WHEN** a user runs `agentctl workspace info`
-- **THEN** the output includes Codex and Claude executable availability and whether each agent is configured for the selected workspace
+Running `agentctl` without arguments SHALL display help and exit successfully. Help SHALL group `config`, `apply`, and `doctor` under Project Configuration; `start` and `workspace` under Workspaces; and `upgrade` under Tools. The workspace command SHALL default to workspace selection. The removed `workspace list` and `workspace info` commands, redundant `status` and `agent` commands, and global `--workspace` option SHALL not be offered. Workspace selection for context-sensitive commands SHALL follow the current directory.
 
 ## Requirements
 
 ### Requirement: Report actions and remedies
 
-All AgentCtl commands and messages SHALL be in English. Human-readable setup and start output SHALL identify selected private and code paths and significant actions. Errors SHALL name the affected path, value, or native operation and give a concrete correction where possible.
+All AgentCtl commands and messages SHALL be in English. Human-readable apply and start output SHALL identify selected private and code paths and significant actions. Errors SHALL name the affected path, value, or native operation and give a concrete correction where possible.
 
 #### Scenario: Repository source is invalid
 
@@ -34,6 +29,10 @@ Human-readable output SHALL use headings, spacing, aligned labels, and clear suc
 
 - **WHEN** `NO_COLOR` is set
 - **THEN** the same headings and labels remain readable without ANSI color codes
+
+### Requirement: Keep interactive process results visible
+
+Interactive `agentctl apply`, `agentctl doctor`, and `agentctl workspace cleanup` SHALL use the full-screen terminal UI with the shared header and footer. Their content SHALL show process steps in a left panel and details for the active step in a right panel. After completion, the result SHALL remain visible until the user presses F10 or Esc. JSON and noninteractive output SHALL retain their existing behavior.
 
 ### Requirement: Explain project configuration errors first
 
@@ -50,22 +49,22 @@ A human-readable configuration error SHALL begin with `Project configuration err
 
 #### Scenario: A managed link is removed
 
-- **WHEN** a configured project path's managed `AGENTS.md` copy disappears after setup
+- **WHEN** a configured project path's managed `AGENTS.md` copy disappears after apply
 - **THEN** `doctor` reports the failed link check and exits 17
 
-### Requirement: Update an existing workspace
+### Requirement: Apply an existing workspace
 
-`update` SHALL use the registered checkout and private project configuration to reconcile managed instructions, standalone skills, specification links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL not prompt for a checkout or clone one. It SHALL run diagnostics after applying changes and report remaining failures. `update --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
+`apply` SHALL use the registered checkout and private project configuration to reconcile managed instructions, standalone skills, specification links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL not prompt for a checkout or clone one. It SHALL run diagnostics after applying changes and report remaining failures. `apply --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
 
 #### Scenario: An instruction copy is missing
 
 - **WHEN** `doctor` reports a missing managed `AGENTS.md` copy
-- **THEN** `update` restores it in the registered checkout and subsequent `doctor` passes
+- **THEN** `apply` restores it in the registered checkout and subsequent `doctor` passes
 
 #### Scenario: A managed file was edited in the checkout
 
 - **WHEN** the current contents differ from AgentCtl's recorded copy
-- **THEN** `update` stops without replacing that file
+- **THEN** `apply` stops without replacing that file
 
 ### Requirement: Support machine-readable inspection
 
@@ -78,12 +77,12 @@ A human-readable configuration error SHALL begin with `Project configuration err
 
 #### Scenario: Inspect a configuration error in automation
 
-- **WHEN** `agentctl --json setup` rejects `project.yaml`
+- **WHEN** `agentctl --json apply` rejects `project.yaml`
 - **THEN** the JSON error contains a title, message, and structured context without ANSI formatting
 
-### Requirement: Show and prune workspace registrations
+### Requirement: Prune stale workspace registrations
 
-`workspace list` SHALL show each registration's private project and public checkout paths and indicate when either directory is missing. `workspace cleanup` SHALL remove registrations whose private project or registered checkout no longer exists. It SHALL preserve healthy registrations, project directories, checkout contents, and managed agent homes. `workspace cleanup --dry-run` SHALL report candidates without removing them. JSON output SHALL include both paths and their presence status.
+`workspace cleanup` SHALL remove registrations whose private project or registered checkout no longer exists. It SHALL preserve healthy registrations, project directories, checkout contents, and managed agent homes. `workspace cleanup --dry-run` SHALL report candidates without removing them. JSON output SHALL include the stale workspace records and paths.
 
 #### Scenario: Private project was removed
 
@@ -93,11 +92,11 @@ A human-readable configuration error SHALL begin with `Project configuration err
 #### Scenario: Checkout was removed
 
 - **WHEN** a registered checkout directory no longer exists
-- **THEN** `workspace list` marks it missing and `workspace cleanup` removes its registration
+- **THEN** `workspace cleanup` removes its registration
 
 ### Requirement: Enter and leave a workspace shell
 
-AgentCtl SHALL provide shell initializers for bash, zsh, and PowerShell. `workspace shell-init` without a shell name SHALL display setup instructions for all three shells; with a shell name it SHALL emit only code suitable for evaluation by that shell. Once evaluated in a shell, `workspace load [PROJECT_ID]` SHALL change that shell's directory to the selected registered checkout, export root-level project environment variables, and set `AGENTCTL_WORKSPACE_NAME`. `workspace unload` SHALL restore the prior directory and prior values or unset status of those variables. Loading a different workspace SHALL unload the current one before applying the next. The underlying workspace selection and environment data SHALL be independent of the host operating system. Without a project ID, load SHALL present a terminal selector navigable with Up, Down, and Enter. The current workspace SHALL be first; other entries SHALL be sorted alphabetically. A missing private project or checkout SHALL not be loadable.
+AgentCtl SHALL provide shell initializers for bash, zsh, and PowerShell. `workspace shell-init` without a shell name SHALL display integration instructions for all three shells; with a shell name it SHALL emit only code suitable for evaluation by that shell. Once evaluated in a shell, `workspace` or `workspace load [PROJECT_ID]` SHALL show loadable workspaces in a full-screen two-column selector, with the selected workspace details on the right. Enter SHALL apply the selected workspace and change that shell's directory to the registered checkout, export root-level project environment variables, and set `AGENTCTL_WORKSPACE_NAME`. F10 or Esc SHALL exit without loading. `workspace unload` SHALL restore the prior directory and prior values or unset status of those variables. Loading a different workspace SHALL unload the current one before applying the next. The underlying workspace selection and environment data SHALL be independent of the host operating system. The current workspace SHALL be first; other entries SHALL be sorted alphabetically. A missing private project or checkout SHALL not be loadable.
 
 #### Scenario: Switch between workspaces
 
@@ -118,4 +117,4 @@ AgentCtl SHALL distinguish configuration enforcement from model behavior. It SHA
 #### Scenario: Organization-wide profile is declared
 
 - **WHEN** a configured Marketplace has `agentctl: true` and a forced profile
-- **THEN** setup applies the profile across the project
+- **THEN** apply applies the profile across the project

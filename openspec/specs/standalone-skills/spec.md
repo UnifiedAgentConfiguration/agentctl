@@ -23,7 +23,7 @@ AgentCtl SHALL search the source recursively for a `SKILL.md` whose frontmatter 
 
 Root skills SHALL apply to the root and all configured paths. Path declarations SHALL add skills for that path and its descendants. AgentCtl SHALL deduplicate identical declarations inherited from ancestors and reject conflicting identities for the same skill name.
 
-Setup SHALL copy each selected skill directory's regular files, including its original `SKILL.md` and assets, into `.agents/skills/<name>/` for Codex and `.claude/skills/<name>/` for Claude Code at the root or path where the skill applies. An inherited skill SHALL remain installed at its ancestor scope. AgentCtl SHALL reject symlinked assets and unsafe destination paths.
+Apply SHALL copy each selected skill directory's regular files, including its original `SKILL.md` and assets, into `.agents/skills/<name>/` for Codex and `.claude/skills/<name>/` for Claude Code at the root or path where the skill applies. An inherited skill SHALL remain installed at its ancestor scope. AgentCtl SHALL reject symlinked assets and unsafe destination paths.
 
 #### Scenario: Inherit a repository skill
 
@@ -32,14 +32,14 @@ Setup SHALL copy each selected skill directory's regular files, including its or
 
 ### Requirement: Verify managed copies and source identity
 
-AgentCtl SHALL record source revisions and content digests in machine-local workspace state. Explicit setup and doctor SHALL check Git sources at their configured ref. Start SHALL verify the recorded Git revision and cached files without fetching. Doctor SHALL detect missing, modified, or stale copies and provide the path or manifest field to repair. Setup SHALL preserve tracked, unowned and locally modified files and SHALL only remove stale copies whose ownership and content it verifies.
+AgentCtl SHALL record source revisions and content digests in machine-local workspace state. Explicit apply and doctor SHALL check Git sources at their configured ref. Start SHALL verify the recorded Git revision and cached files without fetching. Doctor SHALL detect missing, modified, or stale copies and provide the path or manifest field to repair. Apply SHALL preserve tracked, unowned and locally modified files and SHALL only remove stale copies whose ownership and content it verifies.
 
 #### Scenario: Start while a Git skill remote is unavailable
 
-- **WHEN** setup previously installed a skill and its remote is currently unavailable
+- **WHEN** apply previously installed a skill and its remote is currently unavailable
 - **THEN** start validates the installed cache and launches the agent if the workspace is valid
 
 #### Scenario: Local source asset changes
 
-- **WHEN** a local source changes a skill asset after setup
-- **THEN** doctor reports drift and setup can update an unchanged managed copy
+- **WHEN** a local source changes a skill asset after apply
+- **THEN** doctor reports drift and apply can apply an unchanged managed copy

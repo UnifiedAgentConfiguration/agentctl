@@ -6,6 +6,7 @@ use crate::{err, Result};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use serde_yaml::{Mapping, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,14 @@ pub struct ConfigResult {
     pub apply: bool,
     pub checkout: bool,
     pub configure_profiles: bool,
+    pub profile_hooks: Vec<ProfileHookUpdate>,
+}
+
+#[derive(Clone)]
+pub struct ProfileHookUpdate {
+    pub profile: String,
+    pub scope: String,
+    pub hooks: Vec<String>,
 }
 const SECTIONS: [&str; 10] = [
     "Information",
@@ -140,8 +149,6 @@ fn template(kind: &str) -> Value {
         "marketplaces" => &[
             ("type", key("github")),
             ("source", key("")),
-            ("ref", Value::Null),
-            ("sparse", Value::Null),
             ("agentctl", Value::Bool(true)),
             ("plugins", Value::Bool(true)),
             ("agents", Value::Sequence(vec![])),
@@ -157,17 +164,12 @@ fn template(kind: &str) -> Value {
             ("skills", Value::Sequence(vec![])),
         ],
         "environmentVariables" => &[("key", key("")), ("value", key(""))],
-        "plugins" => &[
-            ("id", key("")),
-            ("version", Value::Null),
-            ("agents", Value::Sequence(vec![])),
-        ],
+        "plugins" => &[("id", key("")), ("agents", Value::Sequence(vec![]))],
         "profiles" => &[("id", key(""))],
         "skills" => &[
             ("type", key("local")),
             ("source", key("")),
             ("name", key("")),
-            ("ref", Value::Null),
         ],
         _ => return key(""),
     };
@@ -188,9 +190,6 @@ fn fill_optional(node: &mut Value, context: &str) {
             };
             map.entry(k).or_insert(value);
         }
-    }
-    if context == "repository" {
-        map.entry(key("ref")).or_insert(Value::Null);
     }
     if context == "specification" {
         map.entry(key("path")).or_insert(key("openspec"));
@@ -751,14 +750,11 @@ fn edit_plugin(tui: &mut Tui, entry: &mut Value, infos: &[MarketplaceInfo]) -> R
         .map(string)
         .unwrap_or_default();
     if let Some(value) = tui.edit_field("CONFIG", &labels, 2, &version)? {
-        map.insert(
-            key("version"),
-            if value.is_empty() {
-                Value::Null
-            } else {
-                key(&value)
-            },
-        );
+        if value.is_empty() {
+            map.remove(key("version"));
+        } else {
+            map.insert(key("version"), key(&value));
+        }
     }
     Ok(())
 }
@@ -895,7 +891,7 @@ fn set_profile_scopes(yaml: &mut Value, id: &str, scopes: &[usize]) {
         }
     }
 }
-fn profile_options(infos: &[MarketplaceInfo]) -> Vec<(String, String, String, String, bool)> {
+fn profile_options(infos: &[MarketplaceInfo]) -> Vec<ProfileOption> {
     infos
         .iter()
         .flat_map(|info| {
@@ -911,17 +907,498 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<(String, String, String, St
             });
             info.profiles
                 .iter()
-                .map(move |(id, name, category, forced)| {
-                    (
-                        format!("{id}@{market}"),
-                        name.clone(),
-                        category.clone(),
-                        market.clone(),
-                        *forced,
-                    )
+                .map(move |(id, name, category, forced)| ProfileOption {
+                    id: format!("{id}@{market}"),
+                    name: name.clone(),
+                    category: category.clone(),
+                    market: market.clone(),
+                    source: info.signature.split('|').nth(1).unwrap_or("").to_owned(),
+                    forced: *forced,
+                    hooks: info.profile_hooks.get(id).cloned().unwrap_or_default(),
                 })
         })
         .collect()
+}
+
+fn load_profile_hook_states(
+    root: &Path,
+    profiles: &[ProfileOption],
+) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let path = root.join(".agentctl/selections.yaml");
+    let Ok(text) = fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(data) = serde_yaml::from_str::<Value>(&text) else {
+        return BTreeMap::new();
+    };
+    let mut states = BTreeMap::new();
+    if let Some(selections) = get(&data, "selections").and_then(Value::as_sequence) {
+        for selection in selections {
+            let source = get(selection, "marketplace")
+                .map(string)
+                .unwrap_or_default();
+            let id = get(selection, "profile").map(string).unwrap_or_default();
+            let scope = get(selection, "scope")
+                .map(string)
+                .unwrap_or_else(|| ".".into());
+            let Some(profile) = profiles.iter().find(|profile| {
+                profile.source == source && profile.id.split('@').next() == Some(id.as_str())
+            }) else {
+                continue;
+            };
+            let hooks = get(selection, "hooks")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            states.insert((profile.id.clone(), scope), hooks);
+        }
+    }
+    states
+}
+
+fn profile_hook_updates(
+    changed: &BTreeSet<(String, String)>,
+    states: &BTreeMap<(String, String), BTreeSet<String>>,
+) -> Vec<ProfileHookUpdate> {
+    changed
+        .iter()
+        .map(|(profile, scope)| ProfileHookUpdate {
+            profile: profile.clone(),
+            scope: scope.clone(),
+            hooks: states
+                .get(&(profile.clone(), scope.clone()))
+                .into_iter()
+                .flat_map(|hooks| hooks.iter().cloned())
+                .collect(),
+        })
+        .collect()
+}
+
+fn project_path_rows(yaml: &Value) -> Vec<String> {
+    let mut rows = vec!["global  ·  /".into()];
+    if let Some(paths) = get(yaml, "project")
+        .and_then(|project| get(project, "paths"))
+        .and_then(Value::as_sequence)
+    {
+        rows.extend(paths.iter().map(|entry| {
+            let path = get(entry, "path").map(string).unwrap_or_default();
+            format!("{path}/")
+        }));
+    }
+    rows
+}
+
+fn current_scope_name(yaml: &Value, scope: Option<usize>) -> String {
+    scope
+        .and_then(|index| {
+            get(yaml, "project")
+                .and_then(|project| get(project, "paths"))
+                .and_then(Value::as_sequence)
+                .and_then(|paths| paths.get(index))
+                .and_then(|entry| get(entry, "path"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| ".".into())
+}
+
+fn path_skill_entries(yaml: &Value, scope: Option<usize>) -> Vec<PathSkillEntry> {
+    let Some(project) = get(yaml, "project") else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    if let Some(path_index) = scope {
+        if let Some(global) = get(project, "skills").and_then(Value::as_sequence) {
+            entries.extend(global.iter().enumerate().map(|(index, skill)| {
+                PathSkillEntry {
+                    scope: None,
+                    index,
+                    name: get(skill, "name")
+                        .map(string)
+                        .unwrap_or_else(|| "(unnamed skill)".into()),
+                    inherited: true,
+                }
+            }));
+        }
+        if let Some(local) = get(project, "paths")
+            .and_then(Value::as_sequence)
+            .and_then(|paths| paths.get(path_index))
+            .and_then(|path| get(path, "skills"))
+            .and_then(Value::as_sequence)
+        {
+            entries.extend(local.iter().enumerate().map(|(index, skill)| {
+                PathSkillEntry {
+                    scope: Some(path_index),
+                    index,
+                    name: get(skill, "name")
+                        .map(string)
+                        .unwrap_or_else(|| "(unnamed skill)".into()),
+                    inherited: false,
+                }
+            }));
+        }
+    } else if let Some(global) = get(project, "skills").and_then(Value::as_sequence) {
+        entries.extend(global.iter().enumerate().map(|(index, skill)| {
+            PathSkillEntry {
+                scope: None,
+                index,
+                name: get(skill, "name")
+                    .map(string)
+                    .unwrap_or_else(|| "(unnamed skill)".into()),
+                inherited: false,
+            }
+        }));
+    }
+    entries
+}
+
+fn skill_detail_rows(yaml: &Value, entry: &PathSkillEntry) -> Vec<String> {
+    let Some(skill) = skill_list_mut_ref(yaml, entry.scope).and_then(|list| list.get(entry.index))
+    else {
+        return Vec::new();
+    };
+    ["type", "source", "ref", "name"]
+        .iter()
+        .map(|field| {
+            let value = get(skill, field)
+                .filter(|value| !value.is_null())
+                .map(string)
+                .unwrap_or_else(|| "—".into());
+            format!("{field:<10} {value}")
+        })
+        .collect()
+}
+
+fn skill_list_mut_ref(yaml: &Value, path_index: Option<usize>) -> Option<&Vec<Value>> {
+    let project = get(yaml, "project")?;
+    let node = if let Some(path_index) = path_index {
+        get(project, "paths")?.as_sequence()?.get(path_index)?
+    } else {
+        project
+    };
+    get(node, "skills")?.as_sequence()
+}
+
+fn scoped_profiles(yaml: &Value, profiles: &[ProfileOption], scope: Option<usize>) -> Vec<String> {
+    profiles
+        .iter()
+        .map(|profile| {
+            let scopes = profile_scopes(yaml, &profile.id);
+            let global = profile.forced || scopes.contains(&0);
+            let active_here = scope.map_or(global, |index| global || scopes.contains(&(index + 1)));
+            let status = if scope.is_some() && global {
+                "GLOBAL · locked"
+            } else if active_here {
+                "[✓]"
+            } else {
+                "[ ]"
+            };
+            format!(
+                "{}  ·  {} / {}  {status}",
+                profile.market, profile.category, profile.name
+            )
+        })
+        .collect()
+}
+
+fn scoped_hook_rows(
+    yaml: &Value,
+    profile: Option<&ProfileOption>,
+    scope: Option<usize>,
+    hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
+) -> (Vec<String>, bool, String) {
+    let Some(profile) = profile else {
+        return (Vec::new(), true, ".".into());
+    };
+    let scopes = profile_scopes(yaml, &profile.id);
+    let global = profile.forced || scopes.contains(&0);
+    let active_here = scope.map_or(global, |index| global || scopes.contains(&(index + 1)));
+    let hook_scope = if scope.is_some() && global {
+        ".".into()
+    } else {
+        current_scope_name(yaml, scope)
+    };
+    let locked = profile.forced || (scope.is_some() && global) || !active_here;
+    let enabled = hook_states
+        .get(&(profile.id.clone(), hook_scope.clone()))
+        .cloned()
+        .unwrap_or_default();
+    let rows = profile
+        .hooks
+        .iter()
+        .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
+        .map(|(id, event)| {
+            format!(
+                "{}  {event}  ({id})",
+                if profile.forced || enabled.contains(id) {
+                    "[✓]"
+                } else {
+                    "[ ]"
+                }
+            )
+        })
+        .collect();
+    (rows, locked, hook_scope)
+}
+
+fn render_project_paths(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    yaml: &Value,
+    target: Option<&Path>,
+    profiles: &[ProfileOption],
+    selected_path: usize,
+    focus: usize,
+    field_cursor: usize,
+    profile_cursor: usize,
+    hook_cursor: usize,
+    skill_cursor: usize,
+    skill_detail_cursor: usize,
+    hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
+    inspector: &InspectorState,
+) {
+    let [left, middle, right] = tui::config_path_columns(area);
+    let path_rows = project_path_rows(yaml);
+    tui::config_list(
+        frame,
+        left,
+        "PROJECT PATHS",
+        &path_rows,
+        selected_path.min(path_rows.len().saturating_sub(1)),
+        focus == 0 && matches!(inspector, InspectorState::View),
+        if focus == 0 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
+
+    let path_scope = selected_path.checked_sub(1);
+    let selected_path_name = current_scope_name(yaml, path_scope);
+    let middle_rows = vec![
+        if path_scope.is_none() {
+            "Relative Path  ·  /".into()
+        } else {
+            format!("Relative Path  ·  {selected_path_name}/")
+        },
+        "Profiles".into(),
+        "Skills".into(),
+    ];
+    tui::config_list(
+        frame,
+        middle,
+        "SCOPE SETTINGS",
+        &middle_rows,
+        field_cursor.min(2),
+        focus == 1 && matches!(inspector, InspectorState::View),
+        if focus == 1 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
+
+    if let InspectorState::Browser(browser) = inspector {
+        if matches!(browser.target, BrowserTarget::ProjectPath(_)) {
+            let (rows, _, _) = directory_rows(browser);
+            let path_label = if browser.creating_directory {
+                let mut name = browser.directory_name.clone();
+                name.insert(browser.directory_cursor, '▏');
+                format!("New directory: {}", name.iter().collect::<String>())
+            } else {
+                browser.current.display().to_string()
+            };
+            tui::config_browser(
+                frame,
+                right,
+                &path_label,
+                &rows,
+                browser.selected.min(rows.len().saturating_sub(1)),
+                true,
+                tui::TEAL,
+            );
+            return;
+        }
+    }
+
+    if field_cursor == 0 {
+        let value = if path_scope.is_none() {
+            vec!["The global scope covers the entire target directory.".into()]
+        } else {
+            vec![
+                format!(
+                    "Target directory  {}",
+                    target.map_or("Not selected".into(), |path| path.display().to_string())
+                ),
+                format!("Relative path    {selected_path_name}"),
+            ]
+        };
+        tui::config_text(
+            frame,
+            right,
+            "RELATIVE PATH",
+            &value,
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+        return;
+    }
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(54),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(right);
+    if field_cursor == 1 {
+        let profile_rows = scoped_profiles(yaml, profiles, path_scope);
+        tui::config_list(
+            frame,
+            rows[0],
+            "PROFILES  ·  MARKETPLACE / CATEGORY",
+            &profile_rows,
+            profile_cursor.min(profile_rows.len().saturating_sub(1)),
+            focus == 2 && matches!(inspector, InspectorState::View),
+            if focus == 2 {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+        let selected = profiles.get(profile_cursor);
+        let (hook_rows, locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
+        let hook_title = selected
+            .map(|profile| format!("HOOKS  ·  {}", profile.name))
+            .unwrap_or_else(|| "PROFILE HOOKS".into());
+        tui::config_list(
+            frame,
+            rows[2],
+            &hook_title,
+            &hook_rows,
+            hook_cursor.min(hook_rows.len().saturating_sub(1)),
+            focus == 3 && !locked && matches!(inspector, InspectorState::View),
+            if focus == 3 && !locked {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+    } else {
+        let skills = path_skill_entries(yaml, path_scope);
+        let skill_rows = skills
+            .iter()
+            .map(|skill| {
+                if skill.inherited {
+                    format!("[Global] {}  ·  locked", skill.name)
+                } else {
+                    skill.name.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        tui::config_list(
+            frame,
+            rows[0],
+            &format!("SKILLS  ·  {}", skill_rows.len()),
+            &skill_rows,
+            skill_cursor.min(skill_rows.len().saturating_sub(1)),
+            focus == 2 && matches!(inspector, InspectorState::View),
+            if focus == 2 {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+        if let InspectorState::Input(form) = inspector {
+            if matches!(form.target, FormTarget::PathSkill(_, _, _)) {
+                let lines = form
+                    .labels
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        let value = if form.typing && form.selected == index {
+                            let mut shown = form.buffer.clone();
+                            shown.insert(form.cursor, '▏');
+                            shown.iter().collect::<String>()
+                        } else {
+                            form.values[index].clone()
+                        };
+                        format!(
+                            "{}{}  {}",
+                            if form.selected == index { "▸ " } else { "  " },
+                            label,
+                            value
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                tui::config_text(frame, rows[2], "EDIT SKILL", &lines, tui::TEAL);
+                return;
+            }
+        }
+        if let InspectorState::Choice(choice) = inspector {
+            if matches!(choice.target, ChoiceTarget::SkillType(_, _)) {
+                tui::config_list(
+                    frame,
+                    rows[2],
+                    "SKILL TYPE",
+                    &choice.options,
+                    choice.selected,
+                    true,
+                    tui::TEAL,
+                );
+                return;
+            }
+        }
+        let detail = skills
+            .get(skill_cursor)
+            .map(|skill| skill_detail_rows(yaml, skill))
+            .unwrap_or_default();
+        let labels = ["Type", "Source", "Ref", "Name"].map(str::to_owned);
+        let selected_skill = skills.get(skill_cursor);
+        let detail_lines = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let value = detail
+                    .get(index)
+                    .and_then(|row| row.split_once("  "))
+                    .map(|(_, value)| value.trim())
+                    .unwrap_or("—");
+                format!(
+                    "{}{}  {}",
+                    if focus == 3 && skill_detail_cursor == index {
+                        "▸ "
+                    } else {
+                        "  "
+                    },
+                    label,
+                    value
+                )
+            })
+            .collect::<Vec<_>>();
+        tui::config_list(
+            frame,
+            rows[2],
+            selected_skill.map_or("SKILL DETAILS".into(), |skill| {
+                if skill.inherited {
+                    "GLOBAL SKILL · READ ONLY".into()
+                } else {
+                    "SKILL DETAILS".into()
+                }
+            }),
+            &detail_lines,
+            skill_detail_cursor.min(3),
+            focus == 3 && selected_skill.is_some_and(|skill| !skill.inherited),
+            if focus == 3 && selected_skill.is_some_and(|skill| !skill.inherited) {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+    }
 }
 
 fn marketplace_rows(yaml: &Value, infos: &[MarketplaceInfo]) -> Vec<String> {
@@ -1049,7 +1526,7 @@ fn render_marketplace(
                     _ => "Local",
                 }
             ),
-            format!("Ref          {}", reference.as_deref().unwrap_or("default")),
+            format!("Ref          {}", reference.as_deref().unwrap_or("-")),
             format!("Sparse       {sparse}"),
             format!(
                 "Index        {}",
@@ -1144,6 +1621,342 @@ fn render_marketplace(
             },
         );
     }
+}
+
+fn marketplace_config_rows(yaml: &Value) -> Vec<String> {
+    get(yaml, "marketplaces")
+        .and_then(Value::as_sequence)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let (kind, source, _) = marketplace_parts(entry);
+                    format!("{kind}  ·  {source}")
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn marketplace_properties(entry: &Value) -> Vec<String> {
+    let (kind, source, reference) = marketplace_parts(entry);
+    let sparse = get(entry, "sparse")
+        .filter(|value| !value.is_null())
+        .map(string)
+        .unwrap_or_else(|| "—".into());
+    let artefacts = get(entry, "artefacts")
+        .and_then(Value::as_sequence)
+        .map(|items| {
+            ["agents", "plugins", "mcp", "skills"]
+                .iter()
+                .map(|name| {
+                    format!(
+                        "{} {}",
+                        if items.iter().any(|item| item.as_str() == Some(name)) {
+                            "[✓]"
+                        } else {
+                            "[ ]"
+                        },
+                        name.to_uppercase()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+        .unwrap_or_else(|| "—".into());
+    let agentctl = get(entry, "agentctl")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let plugins = get(entry, "plugins")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    vec![
+        format!("Source             {source}"),
+        format!("Type               {kind}"),
+        format!("Ref                {}", reference.as_deref().unwrap_or("-")),
+        format!("Sparse             {sparse}"),
+        format!("Artefacts          {artefacts}"),
+        format!(
+            "AgentCtl profiles  {}",
+            if agentctl { "Enabled" } else { "Disabled" }
+        ),
+        format!(
+            "Native plugins     {}",
+            if plugins { "Enabled" } else { "Disabled" }
+        ),
+    ]
+}
+
+fn marketplace_artifact_rows(info: Option<&MarketplaceInfo>) -> Vec<String> {
+    let Some(info) = info else { return Vec::new() };
+    let mut rows = info
+        .plugins
+        .iter()
+        .map(|(id, name)| format!("PLUGIN  {name}  ({id})"))
+        .collect::<Vec<_>>();
+    rows.extend(info.skills.iter().map(|name| format!("SKILL   {name}")));
+    rows
+}
+
+fn render_marketplace_config(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    yaml: &Value,
+    infos: &[MarketplaceInfo],
+    selected: usize,
+    focus: usize,
+    property_cursor: usize,
+    profile_cursor: usize,
+    artifact_cursor: usize,
+    inspector: &InspectorState,
+) {
+    if let InspectorState::Browser(browser) = inspector {
+        if matches!(browser.target, BrowserTarget::MarketplaceSource(_)) {
+            let (rows, _, _) = directory_rows(browser);
+            let path_label = if browser.creating_directory {
+                let mut name = browser.directory_name.clone();
+                name.insert(browser.directory_cursor, '▏');
+                format!("New directory: {}", name.iter().collect::<String>())
+            } else {
+                browser.current.display().to_string()
+            };
+            let panes = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Percentage(24),
+                    Constraint::Length(2),
+                    Constraint::Min(1),
+                ])
+                .split(area);
+            tui::config_list(
+                frame,
+                panes[0],
+                "MARKETPLACES",
+                &marketplace_config_rows(yaml),
+                selected,
+                false,
+                crate::ui::theme::INSPECTOR_ACCENT,
+            );
+            tui::config_browser(
+                frame,
+                panes[2],
+                &path_label,
+                &rows,
+                browser.selected.min(rows.len().saturating_sub(1)),
+                true,
+                tui::TEAL,
+            );
+            return;
+        }
+    }
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(24),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .split(area);
+    let list_rows = marketplace_config_rows(yaml);
+    tui::config_list(
+        frame,
+        panes[0],
+        "MARKETPLACES",
+        &list_rows,
+        selected.min(list_rows.len().saturating_sub(1)),
+        focus == 0 && matches!(inspector, InspectorState::View),
+        if focus == 0 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
+
+    let right_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(44),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(panes[2]);
+    let selected_entry = get(yaml, "marketplaces")
+        .and_then(Value::as_sequence)
+        .and_then(|entries| entries.get(selected));
+    let properties = selected_entry
+        .map(marketplace_properties)
+        .unwrap_or_default();
+    let title = selected_entry
+        .map(|entry| {
+            let (_, source, _) = marketplace_parts(entry);
+            let name = infos
+                .get(selected)
+                .and_then(|info| info.name.as_deref())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(&source));
+            format!(
+                "{name}  ·  {}",
+                infos
+                    .get(selected)
+                    .map_or("Not indexed", |info| info.status.as_str())
+            )
+        })
+        .unwrap_or_else(|| "Marketplace details".into());
+    tui::config_list(
+        frame,
+        right_rows[0],
+        &title,
+        &properties,
+        property_cursor.min(properties.len().saturating_sub(1)),
+        focus == 1 && matches!(inspector, InspectorState::View),
+        if focus == 1 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
+
+    let lower = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(50),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .split(right_rows[2]);
+    let editing_marketplace = match inspector {
+        InspectorState::Input(InputForm {
+            target: FormTarget::Marketplace(_, _),
+            ..
+        })
+        | InspectorState::Choice(ChoiceState {
+            target: ChoiceTarget::MarketplaceType(_),
+            ..
+        })
+        | InspectorState::MultiChoice(_)
+        | InspectorState::MarketplaceToggle(_) => true,
+        _ => false,
+    };
+    if editing_marketplace {
+        match inspector {
+            InspectorState::Input(form) => {
+                let lines = form
+                    .labels
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        let value = if form.typing && form.selected == index {
+                            let mut shown = form.buffer.clone();
+                            shown.insert(form.cursor, '▏');
+                            shown.iter().collect::<String>()
+                        } else {
+                            form.values[index].clone()
+                        };
+                        format!(
+                            "{}{}  {}",
+                            if form.selected == index { "▸ " } else { "  " },
+                            label,
+                            value
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                tui::config_text(
+                    frame,
+                    right_rows[2],
+                    &format!("EDIT {}", form.labels[0]),
+                    &lines,
+                    tui::TEAL,
+                );
+            }
+            InspectorState::Choice(choice) => tui::config_list(
+                frame,
+                right_rows[2],
+                if matches!(&choice.target, ChoiceTarget::MarketplaceType(_)) {
+                    "MARKETPLACE TYPE"
+                } else {
+                    "REPOSITORY TYPE"
+                },
+                &choice.options,
+                choice.selected,
+                true,
+                tui::TEAL,
+            ),
+            InspectorState::MultiChoice(choice) => {
+                let options = choice
+                    .options
+                    .iter()
+                    .zip(&choice.enabled)
+                    .map(|(name, enabled)| {
+                        format!("{}  {name}", if *enabled { "[✓]" } else { "[ ]" })
+                    })
+                    .collect::<Vec<_>>();
+                tui::config_list(
+                    frame,
+                    right_rows[2],
+                    "SELECT ARTEFACTS",
+                    &options,
+                    choice.selected,
+                    true,
+                    tui::TEAL,
+                );
+            }
+            InspectorState::MarketplaceToggle(toggle) => tui::config_list(
+                frame,
+                right_rows[2],
+                &toggle.label,
+                &[format!(
+                    "{}  Enabled",
+                    if toggle.enabled { "[✓]" } else { "[ ]" }
+                )],
+                0,
+                true,
+                tui::TEAL,
+            ),
+            _ => {}
+        }
+        return;
+    }
+
+    let selected_info = infos.get(selected);
+    let profiles = selected_info
+        .into_iter()
+        .flat_map(|info| info.profiles.iter())
+        .map(|(_, name, category, forced)| {
+            format!(
+                "{}  ·  {}  ·  {}",
+                name,
+                category,
+                if *forced { "required" } else { "optional" }
+            )
+        })
+        .collect::<Vec<_>>();
+    let artifacts = marketplace_artifact_rows(selected_info);
+    tui::config_list(
+        frame,
+        lower[0],
+        &format!("PROFILES  ·  {}", profiles.len()),
+        &profiles,
+        profile_cursor.min(profiles.len().saturating_sub(1)),
+        focus == 2,
+        if focus == 2 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
+    tui::config_list(
+        frame,
+        lower[2],
+        &format!("ARTEFACTS  ·  {}", artifacts.len()),
+        &artifacts,
+        artifact_cursor.min(artifacts.len().saturating_sub(1)),
+        focus == 3,
+        if focus == 3 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
 }
 
 fn edit_skill_entry(
@@ -1287,9 +2100,9 @@ fn section_details(
             let levels = path_choices(yaml);
             let rows = profile_options(infos)
                 .into_iter()
-                .map(|(id, name, category, market, forced)| {
-                    let scopes = profile_scopes(yaml, &id);
-                    let level = if forced {
+                .map(|profile| {
+                    let scopes = profile_scopes(yaml, &profile.id);
+                    let level = if profile.forced {
                         "Global".into()
                     } else if scopes.is_empty() {
                         "Off".into()
@@ -1301,7 +2114,10 @@ fn section_details(
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    format!("{category}  ·  {name}  ·  {level}  @  {market}")
+                    format!(
+                        "{}  ·  {}  ·  {level}  @  {}",
+                        profile.category, profile.name, profile.market
+                    )
                 })
                 .collect::<Vec<_>>();
             if rows.is_empty() {
@@ -1330,19 +2146,59 @@ enum FormTarget {
     Information(String),
     Repository(String),
     Environment(usize),
+    Marketplace(usize, String),
+    PathSkill(Option<usize>, usize, String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum ChoiceTarget {
     RepositoryType,
     SpecificationFramework,
+    MarketplaceType(usize),
+    SkillType(Option<usize>, usize),
+}
+
+struct MultiChoiceState {
+    marketplace: usize,
+    field: String,
+    options: Vec<String>,
+    enabled: Vec<bool>,
+    selected: usize,
+}
+
+struct MarketplaceToggleState {
+    marketplace: usize,
+    field: String,
+    label: String,
+    enabled: bool,
+}
+
+#[derive(Clone)]
+struct ProfileOption {
+    id: String,
+    name: String,
+    category: String,
+    market: String,
+    source: String,
+    forced: bool,
+    hooks: Vec<(String, String)>,
+}
+
+#[derive(Clone)]
+struct PathSkillEntry {
+    scope: Option<usize>,
+    index: usize,
+    name: String,
+    inherited: bool,
 }
 
 #[derive(Clone)]
 enum BrowserTarget {
     Specification(String),
     RepositorySource,
+    MarketplaceSource(usize),
     TargetDirectory,
+    ProjectPath(usize),
 }
 
 struct InputForm {
@@ -1412,6 +2268,8 @@ enum InspectorState {
     View,
     Input(InputForm),
     Choice(ChoiceState),
+    MultiChoice(MultiChoiceState),
+    MarketplaceToggle(MarketplaceToggleState),
     Browser(BrowserState),
 }
 
@@ -1687,14 +2545,11 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
                 get_mut(yaml, "project").and_then(|project| get_mut(project, "repository"))
             {
                 if let Some(map) = repository.as_mapping_mut() {
-                    map.insert(
-                        key(field),
-                        if field == "ref" && form.values[0].is_empty() {
-                            Value::Null
-                        } else {
-                            key(&form.values[0])
-                        },
-                    );
+                    if field == "ref" && form.values[0].is_empty() {
+                        map.remove(key(field));
+                    } else {
+                        map.insert(key(field), key(&form.values[0]));
+                    }
                 }
             }
         }
@@ -1710,16 +2565,56 @@ fn apply_form(yaml: &mut Value, form: &InputForm) {
                 map.insert(key("value"), key(&form.values[1]));
             }
         }
+        FormTarget::Marketplace(index, field) => {
+            let Some(entry) = get_mut(yaml, "marketplaces")
+                .and_then(Value::as_sequence_mut)
+                .and_then(|entries| entries.get_mut(*index))
+            else {
+                return;
+            };
+            if let Some(map) = entry.as_mapping_mut() {
+                if matches!(field.as_str(), "ref" | "sparse") && form.values[0].is_empty() {
+                    map.remove(key(field));
+                } else {
+                    map.insert(key(field), key(&form.values[0]));
+                }
+            }
+        }
+        FormTarget::PathSkill(path_index, index, field) => {
+            let Some(list) = skill_list_mut(yaml, *path_index) else {
+                return;
+            };
+            let Some(entry) = list.get_mut(*index) else {
+                return;
+            };
+            if let Some(map) = entry.as_mapping_mut() {
+                if field == "ref" && form.values[0].is_empty() {
+                    map.remove(key(field));
+                } else {
+                    map.insert(key(field), key(&form.values[0]));
+                }
+            }
+        }
     }
 }
 
 fn directory_rows(browser: &BrowserState) -> (Vec<String>, Vec<PathBuf>, bool) {
+    let canonical_limit = browser
+        .root_limit
+        .as_ref()
+        .and_then(|limit| fs::canonicalize(limit).ok());
     let mut directories = fs::read_dir(&browser.current)
         .ok()
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
+        .filter(|path| {
+            path.is_dir()
+                && path.file_name().is_none_or(|name| name != ".git")
+                && canonical_limit.as_ref().is_none_or(|limit| {
+                    fs::canonicalize(path).is_ok_and(|canonical| canonical.starts_with(limit))
+                })
+        })
         .collect::<Vec<_>>();
     directories.sort();
     let parent_allowed = browser.current.parent().is_some_and(|parent| {
@@ -1732,7 +2627,10 @@ fn directory_rows(browser: &BrowserState) -> (Vec<String>, Vec<PathBuf>, bool) {
     if parent_allowed {
         rows.push("..  Parent directory".into());
     }
-    if !matches!(browser.target, BrowserTarget::RepositorySource) {
+    if !matches!(
+        browser.target,
+        BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
+    ) {
         rows.push("＋ New directory".into());
     }
     rows.extend(directories.iter().map(|path| {
@@ -1827,20 +2725,51 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
     let mut inspector = InspectorState::View;
     let mut notice = String::new();
     let mut tui = Tui::new()?;
+    let mut infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+    let mut profile_catalog = profile_options(&infos);
+    let mut hook_states = load_profile_hook_states(root, &profile_catalog);
+    let mut changed_hooks = BTreeSet::new();
+    let mut configure_profiles = false;
+    let mut market_selected = 0usize;
+    let mut market_focus = 0usize;
+    let mut market_property_cursor = 0usize;
+    let mut market_profile_cursor = 0usize;
+    let mut market_artifact_cursor = 0usize;
+    let mut path_selected = 0usize;
+    let mut path_focus = 0usize;
+    let mut path_field_cursor = 0usize;
+    let mut path_profile_cursor = 0usize;
+    let mut path_hook_cursor = 0usize;
+    let mut path_skill_cursor = 0usize;
+    let mut path_skill_detail_cursor = 0usize;
     loop {
         let field_rows = setting_section_rows(&yaml, selected_section, target.as_deref());
         field_cursor = field_cursor.min(field_rows.len().saturating_sub(1));
+        path_selected = path_selected.min(project_path_rows(&yaml).len().saturating_sub(1));
+        path_field_cursor = path_field_cursor.min(2);
         let status = if !notice.is_empty() {
             notice.clone()
+        } else if active_tab == 1 {
+            let count = get(&yaml, "marketplaces")
+                .and_then(Value::as_sequence)
+                .map_or(0, Vec::len);
+            format!(
+                "{count} marketplaces · {} indexed",
+                infos.iter().filter(|info| info.status == "Ready").count()
+            )
+        } else if active_tab == 2 {
+            format!("{} project scopes", project_path_rows(&yaml).len())
         } else {
             match inspector {
                 InspectorState::View => "Ready".into(),
                 InspectorState::Input(_) => "Editing".into(),
                 InspectorState::Choice(_) => "Choose an option".into(),
+                InspectorState::MultiChoice(_) => "Select marketplace artefacts".into(),
+                InspectorState::MarketplaceToggle(_) => "Toggle marketplace setting".into(),
                 InspectorState::Browser(_) => "Browsing directories".into(),
             }
         };
-        let keys = match &inspector {
+        let key_hint = match &inspector {
             InspectorState::Input(form) if matches!(form.target, FormTarget::Environment(_)) => {
                 if form.typing {
                     "Type value  ·  Enter Save field  ·  Esc Cancel"
@@ -1848,43 +2777,123 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     "↑↓ Fields  ·  Enter Edit  ·  Esc Cancel"
                 }
             }
+            InspectorState::Input(form) if matches!(form.target, FormTarget::Marketplace(_, _)) => {
+                if form.typing {
+                    "Type value  ·  Enter Save  ·  Esc Cancel"
+                } else {
+                    "Enter Edit  ·  Esc Cancel"
+                }
+            }
+            InspectorState::Input(form)
+                if matches!(form.target, FormTarget::PathSkill(_, _, _)) =>
+            {
+                if form.typing {
+                    "Type value  ·  Enter Save  ·  Esc Cancel"
+                } else {
+                    "Enter Edit  ·  Esc Cancel"
+                }
+            }
             InspectorState::Input(_) => "Type value  ·  Enter Save  ·  Esc Cancel",
+            InspectorState::Choice(ChoiceState {
+                target: ChoiceTarget::MarketplaceType(_),
+                ..
+            }) => "↑↓ Type  ·  Enter Select  ·  Esc Back",
+            InspectorState::Choice(ChoiceState {
+                target: ChoiceTarget::SkillType(_, _),
+                ..
+            }) => "↑↓ Type  ·  Enter Select  ·  Esc Back",
             InspectorState::Choice(_) => "↑↓ Option  ·  Enter Select  ·  Esc Back",
+            InspectorState::MultiChoice(_) => {
+                "↑↓ Artefact  ·  Space Toggle  ·  Enter Save  ·  Esc Cancel"
+            }
+            InspectorState::MarketplaceToggle(_) => "Space Toggle  ·  Enter Save  ·  Esc Cancel",
             InspectorState::Browser(browser) if browser.creating_directory => {
                 "Type directory name  ·  Enter Create  ·  Esc Cancel"
             }
             InspectorState::Browser(browser)
-                if !matches!(&browser.target, BrowserTarget::RepositorySource) =>
+                if !matches!(
+                    &browser.target,
+                    BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
+                ) =>
             {
                 "↑↓ Directory  ·  Enter Open / Select  ·  n New directory  ·  Esc Back"
             }
             InspectorState::Browser(_) => "↑↓ Directory  ·  Enter Open / Select  ·  Esc Back",
             InspectorState::View if active_tab == 0 && column_focus == 0 => {
-                "↑↓ Sections  ·  Enter Select  ·  Tab Switch tab  ·  f Finish  ·  Esc Exit"
+                "↑↓ Sections  ·  Enter Select  ·  Esc Save / Exit"
             }
+            InspectorState::View if active_tab == 1 => match market_focus {
+                0 => "↑↓ Marketplace  ·  Enter Details  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
+                _ => "↑↓ Property  ·  Enter Edit  ·  Esc Back  ·  a Add  ·  x Remove",
+            },
+            InspectorState::View if active_tab == 2 => match path_focus {
+                0 => "↑↓ Scope  ·  Enter Select  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
+                1 => "↑↓ Setting  ·  Enter Open  ·  Esc Back  ·  a/x Manage entries",
+                2 if path_field_cursor == 1 => {
+                    "↑↓ Profile  ·  Space Toggle  ·  Enter Hooks  ·  Esc Back"
+                }
+                3 if path_field_cursor == 1 => "↑↓ Hook  ·  Space Toggle  ·  Esc Back",
+                2 => "↑↓ Skill  ·  Enter Details  ·  a Add  ·  x Remove  ·  Esc Back",
+                _ => "↑↓ Skill field  ·  Enter Edit  ·  Esc Back",
+            },
             InspectorState::View
                 if active_tab == 0 && column_focus == 1 && selected_section == 1 =>
             {
-                "↑↓ Agents  ·  Space Toggle  ·  ← Back  ·  f Finish"
+                "↑↓ Agents  ·  Space Toggle  ·  Esc Back"
             }
             InspectorState::View
                 if active_tab == 0 && column_focus == 1 && selected_section == 2 =>
             {
-                "↑↓ Variables  ·  Enter Edit  ·  a Add  ·  x Remove  ·  ← Back  ·  f Finish"
+                "↑↓ Variables  ·  Enter Edit  ·  a Add  ·  x Remove  ·  Esc Back"
             }
             InspectorState::View
                 if active_tab == 0 && column_focus == 1 && selected_section == 3 =>
             {
-                "↑↓ Options  ·  Space Toggle  ·  Enter Browse / Select  ·  ← Back  ·  f Finish"
+                "↑↓ Options  ·  Space Toggle  ·  Enter Browse / Select  ·  Esc Back"
             }
             InspectorState::View if active_tab == 0 && column_focus == 1 => {
-                "↑↓ Fields  ·  Enter Edit / Open  ·  ← Back  ·  f Finish"
+                "↑↓ Fields  ·  Enter Edit / Open  ·  Esc Back"
             }
-            _ => "← → / Tab Switch tabs  ·  Esc Exit",
+            _ => "↑↓ Select  ·  Enter Open / Confirm  ·  Esc Back",
         };
+        let keys = format!("{key_hint}  ·  Tab / Shift+Tab Pages  ·  F10 Save");
         tui.draw(|frame| {
-            let body = tui::config_shell(frame, "config", keys, &workspace, &config_dir, &status);
+            let body = tui::config_shell(frame, "config", &keys, &workspace, &config_dir, &status);
             let content = tui::config_tabs(frame, body, &tabs, active_tab);
+            if active_tab == 1 {
+                render_marketplace_config(
+                    frame,
+                    content,
+                    &yaml,
+                    &infos,
+                    market_selected,
+                    market_focus,
+                    market_property_cursor,
+                    market_profile_cursor,
+                    market_artifact_cursor,
+                    &inspector,
+                );
+                return;
+            }
+            if active_tab == 2 {
+                render_project_paths(
+                    frame,
+                    content,
+                    &yaml,
+                    target.as_deref(),
+                    &profile_catalog,
+                    path_selected,
+                    path_focus,
+                    path_field_cursor,
+                    path_profile_cursor,
+                    path_hook_cursor,
+                    path_skill_cursor,
+                    path_skill_detail_cursor,
+                    &hook_states,
+                    &inspector,
+                );
+                return;
+            }
             if active_tab != 0 {
                 let dummy = format!("{} view is empty for now", tabs[active_tab]);
                 frame.render_widget(
@@ -1950,6 +2959,8 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                             format!("Value for {}", field.to_uppercase())
                         }
                         FormTarget::Environment(_) => "Environment variable".into(),
+                        FormTarget::Marketplace(_, ref field) => format!("Marketplace {field}"),
+                        FormTarget::PathSkill(_, _, ref field) => format!("Skill {field}"),
                     };
                     let lines = form
                         .labels
@@ -1977,6 +2988,8 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     let title = match choice.target {
                         ChoiceTarget::RepositoryType => "REPOSITORY TYPE",
                         ChoiceTarget::SpecificationFramework => "SPECIFICATION FRAMEWORK",
+                        ChoiceTarget::MarketplaceType(_) => "MARKETPLACE TYPE",
+                        ChoiceTarget::SkillType(_, _) => "SKILL TYPE",
                     };
                     tui::config_list(
                         frame,
@@ -1984,6 +2997,39 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         title,
                         &choice.options,
                         choice.selected,
+                        true,
+                        tui::TEAL,
+                    );
+                }
+                InspectorState::MultiChoice(choice) => {
+                    let options = choice
+                        .options
+                        .iter()
+                        .zip(&choice.enabled)
+                        .map(|(name, enabled)| {
+                            format!("{}  {name}", if *enabled { "[✓]" } else { "[ ]" })
+                        })
+                        .collect::<Vec<_>>();
+                    tui::config_list(
+                        frame,
+                        inspector_area,
+                        "SELECT ARTEFACTS",
+                        &options,
+                        choice.selected,
+                        true,
+                        tui::TEAL,
+                    );
+                }
+                InspectorState::MarketplaceToggle(toggle) => {
+                    tui::config_list(
+                        frame,
+                        inspector_area,
+                        &toggle.label,
+                        &[format!(
+                            "{}  Enabled",
+                            if toggle.enabled { "[✓]" } else { "[ ]" }
+                        )],
+                        0,
                         true,
                         tui::TEAL,
                     );
@@ -2011,13 +3057,124 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
         })?;
 
         let key_event = tui.key()?;
+        let root_escape = key_event.code == KeyCode::Esc
+            && matches!(inspector, InspectorState::View)
+            && match active_tab {
+                0 => column_focus == 0,
+                1 => market_focus == 0,
+                2 => path_focus == 0,
+                _ => false,
+            };
+        if matches!(key_event.code, KeyCode::Tab | KeyCode::BackTab) {
+            active_tab = if key_event.code == KeyCode::Tab {
+                (active_tab + 1) % tabs.len()
+            } else {
+                (active_tab + tabs.len() - 1) % tabs.len()
+            };
+            column_focus = 0;
+            market_focus = 0;
+            path_focus = 0;
+            inspector = InspectorState::View;
+            continue;
+        }
+        if key_event.code == KeyCode::F(10) || root_escape {
+            let mut refresh = false;
+            if let InspectorState::Input(form) = &mut inspector {
+                if form.typing {
+                    form.accept_buffer();
+                }
+                refresh = matches!(form.target, FormTarget::Marketplace(_, _));
+                apply_form(&mut yaml, form);
+            }
+            if let InspectorState::MultiChoice(choice) = &inspector {
+                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|entries| entries.get_mut(choice.marketplace))
+                {
+                    if let Some(map) = entry.as_mapping_mut() {
+                        let selected = choice
+                            .options
+                            .iter()
+                            .zip(&choice.enabled)
+                            .filter(|(_, enabled)| **enabled)
+                            .map(|(option, _)| key(option))
+                            .collect();
+                        map.insert(key(&choice.field), Value::Sequence(selected));
+                    }
+                }
+                refresh = true;
+            }
+            if let InspectorState::MarketplaceToggle(toggle) = &inspector {
+                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|entries| entries.get_mut(toggle.marketplace))
+                {
+                    if let Some(map) = entry.as_mapping_mut() {
+                        map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
+                    }
+                }
+                refresh = true;
+            }
+            if refresh {
+                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                profile_catalog = profile_options(&infos);
+            }
+            inspector = InspectorState::View;
+            let choice = tui.confirm_config(
+                &tabs,
+                active_tab,
+                "Save project.yaml and apply it to the target?",
+                &[
+                    "Save and apply",
+                    "Save only",
+                    "Exit without saving",
+                    "Continue editing",
+                ],
+                &workspace,
+                &config_dir,
+                &status,
+            )?;
+            if choice == Some(2) {
+                return Ok(None);
+            }
+            if let Some(choice @ (0 | 1)) = choice {
+                let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
+                    .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
+                if let Err(error) = config::validate_text(root, &serialized) {
+                    notice = error.message;
+                    continue;
+                }
+                if choice == 0 && target.is_none() {
+                    active_tab = 0;
+                    selected_section = 4;
+                    field_cursor = 3;
+                    column_focus = 1;
+                    notice = "Choose a target directory before applying".into();
+                    continue;
+                }
+                return Ok(Some(ConfigResult {
+                    yaml: serialized,
+                    target,
+                    apply: choice == 0,
+                    checkout: false,
+                    configure_profiles,
+                    profile_hooks: profile_hook_updates(&changed_hooks, &hook_states),
+                }));
+            }
+            continue;
+        }
         if let InspectorState::Input(form) = &mut inspector {
             if form.typing {
                 match key_event.code {
                     KeyCode::Enter => {
                         form.accept_buffer();
                         if !matches!(form.target, FormTarget::Environment(_)) {
+                            let refresh = matches!(form.target, FormTarget::Marketplace(_, _));
                             apply_form(&mut yaml, form);
+                            if refresh {
+                                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                                profile_catalog = profile_options(&infos);
+                            }
                             inspector = InspectorState::View;
                             notice.clear();
                         } else if form.selected + 1 == form.values.len() {
@@ -2094,6 +3251,16 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         (choice.selected + 1).min(choice.options.len().saturating_sub(1))
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
+                    let next_market_source = match &choice.target {
+                        ChoiceTarget::MarketplaceType(index) => {
+                            Some((*index, choice.options[choice.selected].clone()))
+                        }
+                        _ => None,
+                    };
+                    let next_skill_source = match &choice.target {
+                        ChoiceTarget::SkillType(scope, index) => Some((*scope, *index)),
+                        _ => None,
+                    };
                     match choice.target {
                         ChoiceTarget::RepositoryType => {
                             if let Some(repo) =
@@ -2112,6 +3279,133 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                                     map.insert(key("type"), key(&choice.options[choice.selected]));
                                 }
                             }
+                        }
+                        ChoiceTarget::MarketplaceType(index) => {
+                            if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                                .and_then(Value::as_sequence_mut)
+                                .and_then(|entries| entries.get_mut(index))
+                            {
+                                if let Some(map) = entry.as_mapping_mut() {
+                                    map.insert(key("type"), key(&choice.options[choice.selected]));
+                                }
+                            }
+                            infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                            profile_catalog = profile_options(&infos);
+                        }
+                        ChoiceTarget::SkillType(scope, index) => {
+                            if let Some(entry) = skill_list_mut(&mut yaml, scope)
+                                .and_then(|entries| entries.get_mut(index))
+                            {
+                                if let Some(map) = entry.as_mapping_mut() {
+                                    map.insert(key("type"), key(&choice.options[choice.selected]));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((index, kind)) = next_market_source {
+                        market_focus = 1;
+                        market_property_cursor = 0;
+                        let source = get(&yaml, "marketplaces")
+                            .and_then(Value::as_sequence)
+                            .and_then(|entries| entries.get(index))
+                            .and_then(|entry| get(entry, "source"))
+                            .map(string)
+                            .unwrap_or_default();
+                        if kind == "local" {
+                            let existing = PathBuf::from(&source);
+                            let start = if existing.is_absolute() {
+                                existing
+                            } else {
+                                root.join(existing)
+                            };
+                            inspector = InspectorState::Browser(BrowserState {
+                                target: BrowserTarget::MarketplaceSource(index),
+                                current: if start.is_dir() {
+                                    start
+                                } else {
+                                    root.to_path_buf()
+                                },
+                                root_limit: None,
+                                selected: 0,
+                                creating_directory: false,
+                                directory_name: Vec::new(),
+                                directory_cursor: 0,
+                            });
+                        } else {
+                            inspector = InspectorState::Input(InputForm::scalar(
+                                FormTarget::Marketplace(index, "source".into()),
+                                "Source",
+                                source,
+                            ));
+                        }
+                    } else if let Some((scope, index)) = next_skill_source {
+                        path_skill_detail_cursor = 1;
+                        let source = skill_list_mut_ref(&yaml, scope)
+                            .and_then(|items| items.get(index))
+                            .and_then(|entry| get(entry, "source"))
+                            .map(string)
+                            .unwrap_or_default();
+                        inspector = InspectorState::Input(InputForm::scalar(
+                            FormTarget::PathSkill(scope, index, "source".into()),
+                            "Source",
+                            source,
+                        ));
+                    } else {
+                        inspector = InspectorState::View;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if let InspectorState::MultiChoice(choice) = &mut inspector {
+            match key_event.code {
+                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
+                KeyCode::Down => {
+                    choice.selected =
+                        (choice.selected + 1).min(choice.options.len().saturating_sub(1))
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(enabled) = choice.enabled.get_mut(choice.selected) {
+                        *enabled = !*enabled;
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                        .and_then(Value::as_sequence_mut)
+                        .and_then(|entries| entries.get_mut(choice.marketplace))
+                    {
+                        if let Some(map) = entry.as_mapping_mut() {
+                            let selected = choice
+                                .options
+                                .iter()
+                                .zip(&choice.enabled)
+                                .filter(|(_, enabled)| **enabled)
+                                .map(|(option, _)| key(option))
+                                .collect();
+                            map.insert(key(&choice.field), Value::Sequence(selected));
+                        }
+                    }
+                    inspector = InspectorState::View;
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if let InspectorState::MarketplaceToggle(toggle) = &mut inspector {
+            match key_event.code {
+                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Char(' ') => toggle.enabled = !toggle.enabled,
+                KeyCode::Enter => {
+                    if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                        .and_then(Value::as_sequence_mut)
+                        .and_then(|entries| entries.get_mut(toggle.marketplace))
+                    {
+                        if let Some(map) = entry.as_mapping_mut() {
+                            map.insert(key(&toggle.field), Value::Bool(toggle.enabled));
                         }
                     }
                     inspector = InspectorState::View;
@@ -2181,13 +3475,38 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             let (rows, dirs, parent_allowed) = directory_rows(browser);
             browser.selected = browser.selected.min(rows.len().saturating_sub(1));
             match key_event.code {
-                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Esc => {
+                    if let BrowserTarget::ProjectPath(index) = &browser.target {
+                        let is_placeholder = get(&yaml, "project")
+                            .and_then(|project| get(project, "paths"))
+                            .and_then(Value::as_sequence)
+                            .and_then(|paths| paths.get(*index))
+                            .and_then(|entry| get(entry, "path"))
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty);
+                        if is_placeholder {
+                            if let Some(paths) = get_mut(&mut yaml, "project")
+                                .and_then(|project| get_mut(project, "paths"))
+                                .and_then(Value::as_sequence_mut)
+                            {
+                                if *index < paths.len() {
+                                    paths.remove(*index);
+                                }
+                            }
+                            path_selected = path_selected.saturating_sub(1);
+                        }
+                    }
+                    inspector = InspectorState::View;
+                }
                 KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
                 KeyCode::Down => {
                     browser.selected = (browser.selected + 1).min(rows.len().saturating_sub(1))
                 }
                 KeyCode::Char('n')
-                    if !matches!(&browser.target, BrowserTarget::RepositorySource) =>
+                    if !matches!(
+                        &browser.target,
+                        BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
+                    ) =>
                 {
                     browser.creating_directory = true;
                     browser.directory_name.clear();
@@ -2196,6 +3515,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 }
                 KeyCode::Enter | KeyCode::Right => {
                     if browser.selected == 0 {
+                        let close_browser = true;
                         match &browser.target {
                             BrowserTarget::TargetDirectory => {
                                 target = Some(browser.current.clone())
@@ -2215,16 +3535,101 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                                     browser.current.display().to_string(),
                                 );
                             }
+                            BrowserTarget::MarketplaceSource(index) => {
+                                if let Some(entry) = get_mut(&mut yaml, "marketplaces")
+                                    .and_then(Value::as_sequence_mut)
+                                    .and_then(|entries| entries.get_mut(*index))
+                                {
+                                    if let Some(map) = entry.as_mapping_mut() {
+                                        map.insert(
+                                            key("source"),
+                                            key(&browser.current.display().to_string()),
+                                        );
+                                    }
+                                }
+                                infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                                profile_catalog = profile_options(&infos);
+                            }
+                            BrowserTarget::ProjectPath(index) => {
+                                let Some(target_root) = target.as_deref() else {
+                                    notice = "Select a target directory first".into();
+                                    continue;
+                                };
+                                let Ok(relative) = browser.current.strip_prefix(target_root) else {
+                                    notice =
+                                        "Choose a directory inside the target directory".into();
+                                    continue;
+                                };
+                                if relative.as_os_str().is_empty() {
+                                    notice = "The target root is represented by Global".into();
+                                    continue;
+                                }
+                                let relative = relative.to_string_lossy().to_string();
+                                let duplicate = get(&yaml, "project")
+                                    .and_then(|project| get(project, "paths"))
+                                    .and_then(Value::as_sequence)
+                                    .is_some_and(|paths| {
+                                        paths.iter().enumerate().any(|(other, path)| {
+                                            other != *index
+                                                && get(path, "path").and_then(Value::as_str)
+                                                    == Some(relative.as_str())
+                                        })
+                                    });
+                                if duplicate {
+                                    notice =
+                                        format!("Project path '{relative}' is already registered");
+                                    continue;
+                                }
+                                let old_scope = get(&yaml, "project")
+                                    .and_then(|project| get(project, "paths"))
+                                    .and_then(Value::as_sequence)
+                                    .and_then(|paths| paths.get(*index))
+                                    .and_then(|entry| get(entry, "path"))
+                                    .map(string)
+                                    .unwrap_or_default();
+                                if let Some(entry) = get_mut(&mut yaml, "project")
+                                    .and_then(|project| get_mut(project, "paths"))
+                                    .and_then(Value::as_sequence_mut)
+                                    .and_then(|paths| paths.get_mut(*index))
+                                {
+                                    if let Some(map) = entry.as_mapping_mut() {
+                                        map.insert(key("path"), key(&relative));
+                                    }
+                                }
+                                if !old_scope.is_empty() && old_scope != relative {
+                                    for profile in &profile_catalog {
+                                        if let Some(hooks) = hook_states
+                                            .remove(&(profile.id.clone(), old_scope.clone()))
+                                        {
+                                            hook_states.insert(
+                                                (profile.id.clone(), relative.clone()),
+                                                hooks,
+                                            );
+                                            changed_hooks
+                                                .insert((profile.id.clone(), relative.clone()));
+                                        }
+                                    }
+                                    configure_profiles = true;
+                                }
+                                path_selected = index + 1;
+                                path_field_cursor = 0;
+                                path_focus = 1;
+                                notice = format!("Selected project path {relative}");
+                            }
                         }
-                        inspector = InspectorState::View;
+                        if close_browser {
+                            inspector = InspectorState::View;
+                        }
                     } else if parent_allowed && browser.selected == 1 {
                         if let Some(parent) = browser.current.parent() {
                             browser.current = parent.to_path_buf();
                             browser.selected = 0;
                         }
                     } else {
-                        let has_create_row =
-                            !matches!(&browser.target, BrowserTarget::RepositorySource);
+                        let has_create_row = !matches!(
+                            &browser.target,
+                            BrowserTarget::RepositorySource | BrowserTarget::MarketplaceSource(_)
+                        );
                         let create_index = 1 + usize::from(parent_allowed);
                         if has_create_row && browser.selected == create_index {
                             browser.creating_directory = true;
@@ -2246,55 +3651,442 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             continue;
         }
 
-        if key_event.code == KeyCode::Char('f') {
-            let choice = tui.confirm(
-                "CONFIG",
-                "Save project.yaml and apply it to the target?",
-                &["Save and apply", "Save only", "Continue editing"],
-            )?;
-            if let Some(choice @ (0 | 1)) = choice {
-                let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
-                    .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
-                if let Err(error) = config::validate_text(root, &serialized) {
-                    notice = error.message;
+        if active_tab == 1 && matches!(inspector, InspectorState::View) {
+            let market_count = get(&yaml, "marketplaces")
+                .and_then(Value::as_sequence)
+                .map_or(0, Vec::len);
+            market_selected = market_selected.min(market_count.saturating_sub(1));
+            match key_event.code {
+                KeyCode::Esc => {
+                    if market_focus > 0 {
+                        market_focus = 0;
+                    }
+                }
+                KeyCode::Up if market_focus == 0 => {
+                    market_selected = market_selected.saturating_sub(1);
+                    market_profile_cursor = 0;
+                    market_artifact_cursor = 0;
+                }
+                KeyCode::Down if market_focus == 0 && market_count > 0 => {
+                    market_selected = (market_selected + 1).min(market_count - 1);
+                    market_profile_cursor = 0;
+                    market_artifact_cursor = 0;
+                }
+                KeyCode::Up if market_focus == 1 => {
+                    market_property_cursor = market_property_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if market_focus == 1 => {
+                    market_property_cursor = (market_property_cursor + 1).min(6)
+                }
+                KeyCode::Char('a') => {
+                    if let Some(entries) =
+                        get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
+                    {
+                        entries.push(template("marketplaces"));
+                        market_selected = entries.len() - 1;
+                        fill_optional(&mut entries[market_selected], "marketplaces");
+                    }
+                    market_focus = 1;
+                    market_property_cursor = 1;
+                    inspector = InspectorState::Choice(ChoiceState {
+                        target: ChoiceTarget::MarketplaceType(market_selected),
+                        selected: 0,
+                        options: vec!["github".into(), "remote".into(), "local".into()],
+                    });
                     continue;
                 }
-                if choice == 0 && target.is_none() {
-                    active_tab = 0;
-                    selected_section = 4;
-                    field_cursor = 3;
-                    column_focus = 1;
-                    notice = "Choose a target directory before applying".into();
-                    continue;
+                KeyCode::Char('x') if market_count > 0 => {
+                    if let Some(entries) =
+                        get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
+                    {
+                        if market_selected < entries.len() {
+                            entries.remove(market_selected);
+                        }
+                    }
+                    market_selected = market_selected.min(market_count.saturating_sub(2));
+                    market_focus = 0;
+                    infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
+                    profile_catalog = profile_options(&infos);
                 }
-                return Ok(Some(ConfigResult {
-                    yaml: serialized,
-                    target,
-                    apply: choice == 0,
-                    checkout: false,
-                    configure_profiles: false,
-                }));
+                KeyCode::Enter if market_focus == 0 && market_count > 0 => {
+                    market_focus = 1;
+                    market_property_cursor = 0;
+                }
+                KeyCode::Enter if market_focus == 1 && market_count > 0 => {
+                    let entry = get(&yaml, "marketplaces")
+                        .and_then(Value::as_sequence)
+                        .and_then(|entries| entries.get(market_selected));
+                    if let Some(entry) = entry {
+                        match market_property_cursor {
+                            0 => {
+                                let (kind, source, _) = marketplace_parts(entry);
+                                if kind == "local" {
+                                    let existing = PathBuf::from(&source);
+                                    let start = if existing.is_absolute() {
+                                        existing
+                                    } else {
+                                        root.join(existing)
+                                    };
+                                    let start = if start.is_dir() {
+                                        start
+                                    } else {
+                                        root.to_path_buf()
+                                    };
+                                    inspector = InspectorState::Browser(BrowserState {
+                                        target: BrowserTarget::MarketplaceSource(market_selected),
+                                        current: start,
+                                        root_limit: None,
+                                        selected: 0,
+                                        creating_directory: false,
+                                        directory_name: Vec::new(),
+                                        directory_cursor: 0,
+                                    });
+                                } else {
+                                    inspector = InspectorState::Input(InputForm::scalar(
+                                        FormTarget::Marketplace(market_selected, "source".into()),
+                                        "Source",
+                                        get(entry, "source").map(string).unwrap_or_default(),
+                                    ));
+                                }
+                            }
+                            1 => {
+                                let current = get(entry, "type")
+                                    .map(string)
+                                    .unwrap_or_else(|| "github".into());
+                                let options =
+                                    vec!["github".into(), "remote".into(), "local".into()];
+                                inspector = InspectorState::Choice(ChoiceState {
+                                    target: ChoiceTarget::MarketplaceType(market_selected),
+                                    selected: options
+                                        .iter()
+                                        .position(|option| option == &current)
+                                        .unwrap_or(0),
+                                    options,
+                                });
+                            }
+                            2 | 3 => {
+                                let field = if market_property_cursor == 2 {
+                                    "ref"
+                                } else {
+                                    "sparse"
+                                };
+                                inspector = InspectorState::Input(InputForm::scalar(
+                                    FormTarget::Marketplace(market_selected, field.into()),
+                                    if field == "ref" { "Ref" } else { "Sparse" },
+                                    get(entry, field)
+                                        .filter(|value| !value.is_null())
+                                        .map(string)
+                                        .unwrap_or_default(),
+                                ));
+                            }
+                            4 => {
+                                let options: Vec<String> = vec![
+                                    "agents".into(),
+                                    "plugins".into(),
+                                    "mcp".into(),
+                                    "skills".into(),
+                                ];
+                                let configured = get(entry, "artefacts")
+                                    .and_then(Value::as_sequence)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let enabled = options
+                                    .iter()
+                                    .map(|option| {
+                                        configured
+                                            .iter()
+                                            .any(|value| value.as_str() == Some(option))
+                                    })
+                                    .collect();
+                                inspector = InspectorState::MultiChoice(MultiChoiceState {
+                                    marketplace: market_selected,
+                                    field: "artefacts".into(),
+                                    options,
+                                    enabled,
+                                    selected: 0,
+                                });
+                            }
+                            5 | 6 => {
+                                let field = if market_property_cursor == 5 {
+                                    "agentctl"
+                                } else {
+                                    "plugins"
+                                };
+                                let label = if market_property_cursor == 5 {
+                                    "AgentCtl profiles"
+                                } else {
+                                    "Native plugins"
+                                };
+                                inspector =
+                                    InspectorState::MarketplaceToggle(MarketplaceToggleState {
+                                        marketplace: market_selected,
+                                        field: field.into(),
+                                        label: label.into(),
+                                        enabled: get(entry, field)
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(true),
+                                    });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
             }
             continue;
         }
 
-        if key_event.code == KeyCode::Tab || key_event.code == KeyCode::BackTab {
-            active_tab = if key_event.code == KeyCode::Tab {
-                (active_tab + 1) % tabs.len()
-            } else {
-                (active_tab + tabs.len() - 1) % tabs.len()
-            };
-            column_focus = 0;
+        if active_tab == 2 && matches!(inspector, InspectorState::View) {
+            let paths = project_path_rows(&yaml);
+            path_selected = path_selected.min(paths.len().saturating_sub(1));
+            let scope = path_selected.checked_sub(1);
+            let skills = path_skill_entries(&yaml, scope);
+            let selected_profile = profile_catalog.get(path_profile_cursor);
+            let (available_hooks, hooks_locked, hook_scope) =
+                scoped_hook_rows(&yaml, selected_profile, scope, &hook_states);
+            match key_event.code {
+                KeyCode::Esc => {
+                    if path_focus > 0 {
+                        path_focus = path_focus.saturating_sub(1);
+                    }
+                }
+                KeyCode::Up if path_focus == 0 => path_selected = path_selected.saturating_sub(1),
+                KeyCode::Down if path_focus == 0 => {
+                    path_selected = (path_selected + 1).min(paths.len().saturating_sub(1))
+                }
+                KeyCode::Up if path_focus == 1 => {
+                    path_field_cursor = path_field_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 1 => {
+                    path_field_cursor = (path_field_cursor + 1).min(2)
+                }
+                KeyCode::Up if path_focus == 2 && path_field_cursor == 1 => {
+                    path_profile_cursor = path_profile_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 2 && path_field_cursor == 1 => {
+                    path_profile_cursor =
+                        (path_profile_cursor + 1).min(profile_catalog.len().saturating_sub(1))
+                }
+                KeyCode::Up if path_focus == 3 && path_field_cursor == 1 => {
+                    path_hook_cursor = path_hook_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 3 && path_field_cursor == 1 => {
+                    path_hook_cursor =
+                        (path_hook_cursor + 1).min(available_hooks.len().saturating_sub(1))
+                }
+                KeyCode::Up if path_focus == 2 && path_field_cursor == 2 => {
+                    path_skill_cursor = path_skill_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 2 && path_field_cursor == 2 => {
+                    path_skill_cursor = (path_skill_cursor + 1).min(skills.len().saturating_sub(1))
+                }
+                KeyCode::Up if path_focus == 3 && path_field_cursor == 2 => {
+                    path_skill_detail_cursor = path_skill_detail_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if path_focus == 3 && path_field_cursor == 2 => {
+                    path_skill_detail_cursor = (path_skill_detail_cursor + 1).min(3)
+                }
+                KeyCode::Enter if path_focus == 0 => path_focus = 1,
+                KeyCode::Enter if path_focus == 1 && path_field_cursor == 0 => {
+                    if let Some(path_index) = scope {
+                        let Some(target_root) = target.as_deref().filter(|path| path.is_dir())
+                        else {
+                            notice =
+                                "Select a target directory before editing project paths".into();
+                            continue;
+                        };
+                        let relative = get(&yaml, "project")
+                            .and_then(|project| get(project, "paths"))
+                            .and_then(Value::as_sequence)
+                            .and_then(|paths| paths.get(path_index))
+                            .and_then(|entry| get(entry, "path"))
+                            .map(string)
+                            .unwrap_or_default();
+                        let current = target_root.join(relative);
+                        let start = if current.is_dir() {
+                            current
+                        } else {
+                            target_root.to_path_buf()
+                        };
+                        inspector = InspectorState::Browser(BrowserState {
+                            target: BrowserTarget::ProjectPath(path_index),
+                            current: start,
+                            root_limit: Some(target_root.to_path_buf()),
+                            selected: 0,
+                            creating_directory: false,
+                            directory_name: Vec::new(),
+                            directory_cursor: 0,
+                        });
+                    } else {
+                        notice = "Global represents the target root and cannot be changed".into();
+                    }
+                }
+                KeyCode::Enter if path_focus == 1 && path_field_cursor > 0 => path_focus = 2,
+                KeyCode::Enter if path_focus == 2 && path_field_cursor == 1 => path_focus = 3,
+                KeyCode::Enter if path_focus == 2 && path_field_cursor == 2 => path_focus = 3,
+                KeyCode::Enter if path_focus == 3 && path_field_cursor == 2 => {
+                    if let Some(skill) = skills
+                        .get(path_skill_cursor)
+                        .filter(|skill| !skill.inherited)
+                    {
+                        let field =
+                            ["type", "source", "ref", "name"][path_skill_detail_cursor.min(3)];
+                        if field == "type" {
+                            let current = skill_list_mut_ref(&yaml, skill.scope)
+                                .and_then(|items| items.get(skill.index))
+                                .and_then(|entry| get(entry, "type"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("local");
+                            let options = vec!["github".into(), "remote".into(), "local".into()];
+                            inspector = InspectorState::Choice(ChoiceState {
+                                target: ChoiceTarget::SkillType(skill.scope, skill.index),
+                                selected: options
+                                    .iter()
+                                    .position(|option| option == current)
+                                    .unwrap_or(0),
+                                options,
+                            });
+                        } else {
+                            let value = skill_list_mut_ref(&yaml, skill.scope)
+                                .and_then(|items| items.get(skill.index))
+                                .and_then(|entry| get(entry, field))
+                                .filter(|value| !value.is_null())
+                                .map(string)
+                                .unwrap_or_default();
+                            inspector = InspectorState::Input(InputForm::scalar(
+                                FormTarget::PathSkill(skill.scope, skill.index, field.into()),
+                                field,
+                                value,
+                            ));
+                        }
+                    }
+                }
+                KeyCode::Char('a') if path_focus == 0 => {
+                    let Some(target_root) = target.as_deref().filter(|path| path.is_dir()) else {
+                        notice = "Select a target directory before adding a project path".into();
+                        continue;
+                    };
+                    let Some(entries) = get_mut(&mut yaml, "project")
+                        .and_then(|project| get_mut(project, "paths"))
+                        .and_then(Value::as_sequence_mut)
+                    else {
+                        continue;
+                    };
+                    entries.push(template("paths"));
+                    let index = entries.len() - 1;
+                    path_selected = index + 1;
+                    path_field_cursor = 0;
+                    path_focus = 1;
+                    inspector = InspectorState::Browser(BrowserState {
+                        target: BrowserTarget::ProjectPath(index),
+                        current: target_root.to_path_buf(),
+                        root_limit: Some(target_root.to_path_buf()),
+                        selected: 0,
+                        creating_directory: false,
+                        directory_name: Vec::new(),
+                        directory_cursor: 0,
+                    });
+                }
+                KeyCode::Char('x') if path_focus == 0 && path_selected > 0 => {
+                    if let Some(paths) = get_mut(&mut yaml, "project")
+                        .and_then(|project| get_mut(project, "paths"))
+                        .and_then(Value::as_sequence_mut)
+                    {
+                        paths.remove(path_selected - 1);
+                    }
+                    path_selected = path_selected.saturating_sub(1);
+                    path_focus = 0;
+                    configure_profiles = true;
+                }
+                KeyCode::Char('x') if path_focus == 0 && path_selected == 0 => {
+                    notice = "The Global scope cannot be removed".into()
+                }
+                KeyCode::Char('a') if path_field_cursor == 2 && path_focus >= 2 => {
+                    let Some(entries) = skill_list_mut(&mut yaml, scope) else {
+                        continue;
+                    };
+                    entries.push(template("skills"));
+                    let index = entries.len() - 1;
+                    path_skill_cursor = path_skill_entries(&yaml, scope).len().saturating_sub(1);
+                    path_skill_detail_cursor = 0;
+                    path_focus = 3;
+                    inspector = InspectorState::Choice(ChoiceState {
+                        target: ChoiceTarget::SkillType(scope, index),
+                        options: vec!["github".into(), "remote".into(), "local".into()],
+                        selected: 2,
+                    });
+                }
+                KeyCode::Char('x') if path_field_cursor == 2 && path_focus >= 2 => {
+                    if let Some(skill) = skills
+                        .get(path_skill_cursor)
+                        .filter(|skill| !skill.inherited)
+                    {
+                        if let Some(entries) = skill_list_mut(&mut yaml, skill.scope) {
+                            entries.remove(skill.index);
+                        }
+                        path_skill_cursor = path_skill_cursor
+                            .min(path_skill_entries(&yaml, scope).len().saturating_sub(1));
+                    }
+                }
+                KeyCode::Char(' ') if path_focus == 2 && path_field_cursor == 1 => {
+                    if let Some(profile) = selected_profile {
+                        let scopes = profile_scopes(&yaml, &profile.id);
+                        if profile.forced {
+                            notice = "This profile is required globally".into();
+                        } else if let Some(path_index) = scope {
+                            if scopes.contains(&0) {
+                                notice =
+                                    "This profile is active globally and locked for paths".into();
+                            } else {
+                                let mut next = scopes;
+                                if next.contains(&(path_index + 1)) {
+                                    next.retain(|entry| *entry != path_index + 1);
+                                } else {
+                                    next.push(path_index + 1);
+                                }
+                                set_profile_scopes(&mut yaml, &profile.id, &next);
+                                configure_profiles = true;
+                            }
+                        } else if scopes.contains(&0) {
+                            set_profile_scopes(&mut yaml, &profile.id, &[]);
+                            configure_profiles = true;
+                        } else {
+                            set_profile_scopes(&mut yaml, &profile.id, &[0]);
+                            configure_profiles = true;
+                        }
+                    }
+                }
+                KeyCode::Char(' ') if path_focus == 3 && path_field_cursor == 1 => {
+                    if hooks_locked {
+                        notice =
+                            "Enable this profile in the current scope before changing hooks".into();
+                    } else if let (Some(profile), Some((hook_id, _))) = (
+                        selected_profile,
+                        selected_profile.and_then(|profile| {
+                            profile
+                                .hooks
+                                .iter()
+                                .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
+                                .nth(path_hook_cursor)
+                        }),
+                    ) {
+                        let enabled = hook_states
+                            .entry((profile.id.clone(), hook_scope.clone()))
+                            .or_default();
+                        if !enabled.insert(hook_id.clone()) {
+                            enabled.remove(hook_id);
+                        }
+                        changed_hooks.insert((profile.id.clone(), hook_scope.clone()));
+                        configure_profiles = true;
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         match key_event.code {
-            KeyCode::Esc | KeyCode::Char('q') if column_focus == 0 => return Ok(None),
-            KeyCode::Esc | KeyCode::Left if column_focus == 1 => column_focus = 0,
-            KeyCode::Left if column_focus == 0 => {
-                active_tab = (active_tab + tabs.len() - 1) % tabs.len()
-            }
-            KeyCode::Right if column_focus == 0 && active_tab == 0 => column_focus = 1,
-            KeyCode::Right if column_focus == 0 => active_tab = (active_tab + 1) % tabs.len(),
+            KeyCode::Esc if column_focus == 0 => {}
+            KeyCode::Esc if column_focus == 1 => column_focus = 0,
             KeyCode::Up if column_focus == 0 && active_tab == 0 => {
                 selected_section = selected_section.saturating_sub(1)
             }
@@ -2898,6 +4690,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                         apply: choice == 0,
                         checkout,
                         configure_profiles,
+                        profile_hooks: Vec::new(),
                     }));
                 }
             }
@@ -3076,12 +4869,14 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                     }
                     8 => {
                         let options = profile_options(&infos);
-                        if let Some((id, name, _, _, false)) = options.get(right_cursor) {
+                        if let Some(profile) =
+                            options.get(right_cursor).filter(|profile| !profile.forced)
+                        {
                             let levels = path_choices(&yaml);
-                            let checked = profile_scopes(&yaml, id);
+                            let checked = profile_scopes(&yaml, &profile.id);
                             if let Some(mut choice) = tui.select_field(
                                 "CONFIG",
-                                std::slice::from_ref(name),
+                                std::slice::from_ref(&profile.name),
                                 0,
                                 &levels,
                                 0,
@@ -3091,7 +4886,7 @@ fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<C
                                 if choice.contains(&0) {
                                     choice = vec![0];
                                 }
-                                set_profile_scopes(&mut yaml, id, &choice);
+                                set_profile_scopes(&mut yaml, &profile.id, &choice);
                                 configure_profiles = true;
                             }
                         }

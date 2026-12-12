@@ -1,21 +1,21 @@
 # agentctl
 
-**Version:** 1.0.0
+**Version:** 1.0.1
 
-AgentCtl configures isolated Codex and Claude Code harnesses from a project configuration, declared Marketplaces, and a code checkout. Profiles can supply shared conventions, agent settings, and policy checks through AI and Git hooks. Setup records managed checkout files so a later `agentctl update` can reconcile them.
+AgentCtl configures isolated Codex and Claude Code harnesses from a project configuration, declared Marketplaces, and a code checkout. Profiles can supply shared conventions, agent settings, and policy checks through AI and Git hooks. Apply records managed checkout files so a later `agentctl apply` can reconcile them.
 
 ![agentctl — Unified Agent Configuration workspace assembly](assets/agentctl-big-picture.png)
 
-## Install or update AgentCtl
+## Install or upgrade AgentCtl
 
-The installers fetch the latest published [AgentCtl release](https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest) by default. Run the same command again to update. Pass a tag such as `1.0.0` to install that release instead. AgentCtl release tags use version numbers without a `v` prefix.
+The installers fetch the latest published [AgentCtl release](https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest) by default. Run the same command again to update. Pass a tag such as `1.0.1` to install that release instead. AgentCtl release tags use version numbers without a `v` prefix.
 
 On macOS or Linux, run the POSIX installer from any shell:
 
 ```sh
 curl -fL https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest/download/install.sh -o install.sh
 sh install.sh
-sh install.sh 1.0.0
+sh install.sh 1.0.1
 ```
 
 It installs to `~/.local/bin/agentctl` by default. Use `--install-dir DIR` or `AGENTCTL_INSTALL_DIR` to choose another location. For bash or zsh, the installer adds `PATH` and workspace shell integration to the current user's profile if that integration is not already present. Open a new terminal afterward. Use `--no-shell-integration` to leave the profile unchanged.
@@ -25,16 +25,16 @@ On Windows, run the PowerShell installer (also usable from PowerShell 7 on macOS
 ```powershell
 Invoke-WebRequest https://github.com/UnifiedAgentConfiguration/agentctl/releases/latest/download/install.ps1 -OutFile install.ps1
 ./install.ps1
-./install.ps1 1.0.0
+./install.ps1 1.0.1
 ```
 
 Use `-InstallDir DIR` to choose another location. On Windows the default is `%LOCALAPPDATA%\Programs\agentctl\bin`, which the installer adds to the user's `PATH`. It also adds workspace integration to the current user's PowerShell profile unless it already exists; use `-NoShellIntegration` to skip that change. From another Windows shell, invoke the script through `powershell -File install.ps1` or `pwsh -File install.ps1`.
 
-After the first installation, update from any directory:
+After the first installation, upgrade from any directory:
 
 ```text
 agentctl upgrade
-agentctl upgrade --tag 1.0.0
+agentctl upgrade --tag 1.0.1
 ```
 
 `upgrade` uses the installer embedded in the current binary and keeps that binary's installation directory. On Windows it starts the installer in a separate process, which replaces `agentctl.exe` after the current process exits. No workspace registration or project configuration is changed.
@@ -43,26 +43,25 @@ The installer verifies the release's SHA-256 sidecar and runs the downloaded bin
 
 ## Set up a checkout
 
-1. Run `agentctl init PROJECT_CONFIG_DIR`. The interactive UI opens with an overview of basic project fields and confirms creation before writing the template.
-2. Run `agentctl config PROJECT_CONFIG_DIR` to edit the complete `project.yaml`. It opens ten sections: Information, Agents, Environment variables, Specification, Marketplaces, Plugins, Repository, Project paths, Profiles, and Skills. If the manifest is absent, the editor starts with defaults. It fetches Marketplace metadata on entry and after a Marketplace changes. Choose a repository and target to prepare the checkout before selecting project paths. Finish offers Save and apply or Save only. Pass `--target DIR` to preselect a target.
-3. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` against an existing checkout to preview copies, specification links, and native registration.
-4. Run `agentctl setup PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. In an interactive terminal, setup opens a profile scope table and a hook selector, then saves choices in the private project. Once the workspace is connected to a checkout, `setup` stops immediately with a warning; use `agentctl update` for subsequent configuration changes.
-5. Run `agentctl doctor` from the checkout to check for drift.
-6. Run `agentctl update` from the checkout to apply changes from the private project, refresh unpinned Git Marketplaces, or repair missing managed files. Use `agentctl update --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
+1. Run `agentctl config PROJECT_CONFIG_DIR` to create or edit the complete `project.yaml`; this works in a new empty directory. Config starts with defaults when no manifest exists and creates the project’s base directories when saved. It opens ten sections: Information, Agents, Environment variables, Specification, Marketplaces, Plugins, Repository, Project paths, Profiles, and Skills. It fetches Marketplace metadata on entry and after a Marketplace changes. Choose a repository and target to prepare the checkout before selecting project paths. Finish offers Save and apply or Save only. Pass `--target DIR` to preselect a target.
+2. Run `agentctl apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR --dry-run` against an existing checkout to preview copies, specification links, and native registration.
+3. Run `agentctl apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` to apply the configuration or clone a new checkout. Apply applies the profile and hook selections saved by `agentctl config` and can be run again whenever the configuration changes.
+4. Run `agentctl doctor` from the checkout to check for drift.
+5. Run `agentctl apply` from the checkout to apply changes from the private project, refresh unpinned Git Marketplaces, or repair missing managed files. Use `agentctl apply --dry-run` to preview changes. AgentCtl stops if a managed destination was modified or replaced by an unowned file.
 
-Interactive init, config, setup, update, doctor, workspace cleanup, and workspace load use a full-screen terminal UI. Its two-column screens assume a sufficiently wide terminal; they do not reflow to one column. The bottom bar shows the available keys and current workspace status. The UI closes before the normal terminal summary is printed. `--json` and noninteractive commands retain their existing machine-readable or plain CLI behavior; config requires an interactive terminal. Workspace load updates the target before writing shell commands to stdout; the selector and completion message use stderr.
+Interactive config, apply, doctor, workspace cleanup, and workspace selection use a full-screen terminal UI. Its two-column screens assume a sufficiently wide terminal; they do not reflow to one column. The bottom bar shows the available keys and current workspace status. Process views remain open until F10 or Esc. `--json` and noninteractive commands retain their existing machine-readable or plain CLI behavior; config requires an interactive terminal. Workspace load applies configuration to the target before writing shell commands to stdout; the selector and completion message use stderr.
 
-A teammate with a fresh machine can run `agentctl update PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentctl/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive update from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the lead developer's choices.
+A teammate with a fresh machine can run `agentctl apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` after checking out the private project. This registers and prepares a code checkout using the profile selections committed in `PROJECT_CONFIG_DIR/.agentctl/selections.yaml`; it does not ask the teammate to select profiles. Without `--target`, an interactive apply from an unregistered private project opens the checkout directory browser. Commit the private selection file to share the lead developer's choices.
 
-A Marketplace entry with `agentctl: true` can include `.agentctl/agents/codex/config.toml` and `.agentctl/agents/claude-code/settings.json`. Setup and update merge these files into the isolated local agent homes. Marketplace values override matching local values; other local values stay in place. JSON objects merge recursively. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in Marketplace values for the canonical paths. When several Marketplaces set the same value, the last declared one wins. The setup option remains `--target`.
+A Marketplace entry with `agentctl: true` can include `.agentctl/agents/codex/config.toml` and `.agentctl/agents/claude-code/settings.json`. Apply merges these files into the isolated local agent homes. Marketplace values override matching local values; other local values stay in place. JSON objects merge recursively. Use `<PROJECT CONFIG DIR>` and `<PROJECT REPOSITORY DIR>` in Marketplace values for the canonical paths. When several Marketplaces set the same value, the last declared one wins. The target option is `--target`.
 
-`agentctl workspace list` shows the private project and checkout paths, including whether either directory is missing. Run `agentctl workspace cleanup --dry-run` to preview stale registrations, then `agentctl workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
+Run `agentctl workspace` to open the full-screen workspace selector. Use Up/Down to navigate available workspaces, Enter to load the selected workspace, and F10 or Esc to exit without loading. This changes the current shell directory when shell integration is enabled. Run `agentctl workspace cleanup --dry-run` to preview stale registrations, then `agentctl workspace cleanup` to remove registrations whose private project or checkout no longer exists. Cleanup removes only machine-local workspace registrations; it leaves code checkouts, private projects, and agent homes untouched.
 
-Run `agentctl workspace info` inside a registered project to see its paths, configured agents, and native executable locations. Running `agentctl` without arguments displays the grouped command help.
+Running `agentctl` without arguments displays the grouped command help.
 
 ## Configure `project.yaml`
 
-`agentctl init PROJECT_CONFIG_DIR` creates a starting manifest, an `instructions/` directory, a `skills/` directory, and a specification directory. A project can select plugins for the whole checkout and standalone skills for the root or individual paths:
+`agentctl config PROJECT_CONFIG_DIR` creates a starting manifest, an `instructions/` directory, a `skills/` directory, and the selected specification directories when saving a new project. A project can select plugins for the whole checkout and standalone skills for the root or individual paths:
 
 The runnable demo is in [`examples/demo/config-repo`](examples/demo/config-repo); [`project-full.example.yaml`](examples/demo/project-full.example.yaml) shows all manifest sections and scoped profiles.
 
@@ -169,13 +168,13 @@ gitHooks:
     command: '"$AGENTCTL_PROFILE_ROOT/scripts/verify.sh"'
 ```
 
-The optional `AGENTS.md` in a profile is merged into the managed `AGENTS.md` at the scope where the profile is active. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTCTL_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically. In interactive setup, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
+The optional `AGENTS.md` in a profile is merged into the managed `AGENTS.md` at the scope where the profile is active. Files listed under `assets` are copied to the managed checkout and exposed to hook commands through `AGENTCTL_PROFILE_ROOT`. `forced` profiles apply at the repository root automatically. In interactive config, optional profiles can be selected for the root or a configured `project.paths[]` directory. Git hooks are selectable only at the root; AI hooks from a path profile run only when the agent's working directory is inside that path. Hook commands run in the target checkout.
 
 Hooks run through `sh -c` on macOS and Linux, or `cmd /C` on Windows. Set `commandWindows` on a hook to override its command on Windows. Git hook arguments are forwarded to the command. Use platform-appropriate scripts or tools in `assets` for cross-platform profiles.
 
 A Marketplace entry's optional `agents` list limits native plugin registration and generated AI hooks to those agents. Profile snippets and Git hooks remain project-level content.
 
-Setup writes optional selections and individually accepted hook IDs to the private project's `.agentctl/selections.yaml`:
+Update writes optional selections and individually accepted hook IDs to the private project's `.agentctl/selections.yaml`:
 
 ```yaml
 apiVersion: agentctl.uac/v1.0.0
@@ -186,7 +185,7 @@ selections:
     hooks: [ai:context]
 ```
 
-`update` reads this file without asking again. It fetches current Marketplace profiles, applies forced profiles and hooks, and updates previously selected optional profiles and accepted hooks. New optional profiles and hooks stay inactive until they are added to the private selection file. For native plugins, update refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Setup and update refuse to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
+`apply` reads this file without asking again. It fetches current Marketplace profiles, applies forced profiles and hooks, and updates previously selected optional profiles and accepted hooks. New optional profiles and hooks stay inactive until they are added to the private selection file. For native plugins, apply refreshes already registered Git Marketplaces without a `ref`; a declared `ref` keeps the selected revision. Installed plugins are checked but not automatically upgraded. Apply refuses to overwrite unrelated checkout files or an existing Git hook configuration. Managed Git hooks use a worktree-specific `core.hooksPath` and are removed when no longer selected.
 
 `forced` means AgentCtl installs the profile configuration automatically when its Marketplace is declared. Hook commands can check policies at supported events. A nonzero Git hook exit stops the corresponding Git operation; AI hook outcomes follow native agent semantics. Native agents may still require the user to trust project hooks before executing them. `agentctl doctor` checks installation and drift, not the result of every policy check. Git hooks are local checks and do not replace server-side branch protection.
 
@@ -207,7 +206,7 @@ eval "$(agentctl workspace shell-init zsh)"  # zsh
 Invoke-Expression (agentctl workspace shell-init powershell | Out-String)
 ```
 
-Then run `agentctl workspace load PROJECT_ID` to enter its registered checkout and export top-level `environmentVariables` plus `AGENTCTL_WORKSPACE_NAME`. Run `agentctl workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. Without a project ID, `load` opens an arrow-key selector with the current workspace first and the rest sorted alphabetically. `agentctl start codex` or `agentctl start claude` uses the loaded workspace and launches from its checkout root. If no workspace is loaded, `start` opens the same selector; with shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
+Then run `agentctl workspace` to open the two-column selector and load a registered checkout. Enter applies the selected configuration, changes to its checkout, and exports top-level `environmentVariables` plus `AGENTCTL_WORKSPACE_NAME`; F10 or Esc exits without loading. `agentctl workspace load PROJECT_ID` loads a specific workspace. Run `agentctl workspace unload` to restore the previous directory and environment values. Loading another workspace first unloads the current one. If no workspace is loaded, `agentctl start codex` or `agentctl start claude` opens the same selector; with shell integration, the selection also loads the workspace into the shell before launching the agent. Without shell integration, the selection applies to that start only. Path-specific environment variables still apply when `start` is invoked from a configured path inside the selected workspace.
 
 ## Plugins and standalone skills
 
@@ -232,7 +231,7 @@ AgentCtl finds each named `SKILL.md` in its source and copies the containing ski
 
 ## Private instruction templates
 
-Place root templates under `instructions/` and path templates under matching subdirectories, such as `instructions/frontend/AGENTS.md`. Setup copies Markdown templates and appends scope rules to each resulting `AGENTS.md`. It also creates an `AGENTS.md` for a configured path with skills even when no path template exists. The rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They explicitly exclude skills selected only for other paths, even when an agent can see them. Plugin IDs are listed because AgentCtl does not know the names of all skills bundled inside each plugin. These are instructions to the agent, not a hard runtime boundary. Where Claude Code is configured, AgentCtl writes a sibling `CLAUDE.md` containing `@AGENTS.md`. It keeps templates untouched and excludes managed checkout files and directories with Git-local `info/exclude`.
+Place root templates under `instructions/` and path templates under matching subdirectories, such as `instructions/frontend/AGENTS.md`. Update copies Markdown templates and appends scope rules to each resulting `AGENTS.md`. It also creates an `AGENTS.md` for a configured path with skills even when no path template exists. The rules allow skills from configured root plugins, root standalone skills, and standalone skills selected for that path. They explicitly exclude skills selected only for other paths, even when an agent can see them. Plugin IDs are listed because AgentCtl does not know the names of all skills bundled inside each plugin. These are instructions to the agent, not a hard runtime boundary. Where Claude Code is configured, AgentCtl writes a sibling `CLAUDE.md` containing `@AGENTS.md`. It keeps templates untouched and excludes managed checkout files and directories with Git-local `info/exclude`.
 
 Start the agent with `agentctl start codex` after loading a workspace, or choose one when prompted. Git-backed skills use their installed cache during start. Skill selections and instructions guide agent behavior. Hard filesystem boundaries require a separately constrained execution environment.
 

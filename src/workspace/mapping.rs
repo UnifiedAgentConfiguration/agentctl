@@ -445,7 +445,7 @@ pub(super) fn validate_parent(path: &Path, root: &Path) -> Result<()> {
         match fs::symlink_metadata(&directory) {
             Ok(meta) if meta.is_dir() => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            _ => return Err(err(14, format!("Destination parent {} is not a real directory. Review it before rerunning setup.", directory.display()))),
+            _ => return Err(err(14, format!("Destination parent {} is not a real directory. Review it before rerunning agentctl apply.", directory.display()))),
         }
     }
     Ok(())
@@ -457,7 +457,7 @@ pub(super) fn validate_checkout_path(path: &Path, relative: &Path, target: &Path
         return Err(err(
             14,
             format!(
-                "Destination {} is tracked by Git. Relocate the project-owned file before setup.",
+                "Destination {} is tracked by Git. Relocate the project-owned file before running agentctl apply.",
                 path.display()
             ),
         ));
@@ -472,7 +472,7 @@ fn validate_link(link: &Link, old: &[Link], target: &Path) -> Result<()> {
             .iter()
             .any(|prior| prior.target == link.target && link_matches(prior))
     {
-        return Err(err(14, format!("Destination {} exists and is unowned or its symlink was changed. Review it and remove it manually before rerunning setup.", link.target.display())));
+        return Err(err(14, format!("Destination {} exists and is unowned or its symlink was changed. Review it and remove it manually before rerunning agentctl apply.", link.target.display())));
     }
     Ok(())
 }
@@ -513,7 +513,7 @@ pub(super) fn read_copy(path: &Path) -> Result<Option<Vec<u8>>> {
         Ok(_) => Err(err(
             14,
             format!(
-                "{} exists and is not a regular file. Review this destination before setup.",
+                "{} exists and is not a regular file. Review this destination before running agentctl apply.",
                 path.display()
             ),
         )),
@@ -538,7 +538,7 @@ fn write_copy(path: &Path, value: &[u8], previous: Option<&[u8]>) -> Result<()> 
         return Err(err(
             14,
             format!(
-                "{} changed during setup. Review it and retry.",
+                "{} changed during an update. Review it and retry.",
                 path.display()
             ),
         ));
@@ -602,7 +602,7 @@ fn remove_empty_skill_folders(path: &Path, target: &Path) {
     }
 }
 
-pub fn setup(
+pub fn apply(
     workspace: &Workspace,
     target: &Path,
     dry_run: bool,
@@ -741,7 +741,7 @@ pub fn setup(
                 .iter()
                 .any(|record| record.path == *path && record.matches(data))
             {
-                return Err(err(14, format!("Destination {} is unowned or its contents changed. Review it before rerunning setup.", path.display())));
+                return Err(err(14, format!("Destination {} is unowned or its contents changed. Review it before rerunning agentctl apply.", path.display())));
             }
         }
         copies.push(CopyRecord::new(path.clone(), next));
@@ -790,7 +790,7 @@ pub fn setup(
                 return Err(err(
                     14,
                     format!(
-                        "Stale managed file {} was modified. Review it before rerunning setup.",
+                        "Stale managed file {} was modified. Review it before rerunning agentctl apply.",
                         stale.path.display()
                     ),
                 ));
@@ -833,7 +833,7 @@ pub fn setup(
         return Ok((updated, changes));
     }
 
-    // Record completed ownership changes as they happen so interrupted setup can be retried.
+    // Record completed ownership changes as they happen so interrupted update can be retried.
     let mut applied = workspace.clone();
     applied.target_root = Some(target.clone());
     for stale in stale_links {
@@ -867,7 +867,7 @@ pub fn setup(
                 return Err(err(
                     14,
                     format!(
-                        "{} changed during setup. Review it and retry.",
+                        "{} changed during an update. Review it and retry.",
                         edit.path.display()
                     ),
                 ));

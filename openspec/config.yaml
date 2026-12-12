@@ -1,7 +1,7 @@
 schema: spec-driven
 context: |
   agentctl is a Rust CLI for private project configuration,
-  local Git checkout setup, and isolated Codex/Claude execution.
+  local Git checkout reconciliation, and isolated Codex/Claude execution.
   The current manifest API is uac@v1.0.0. The behavior in
   openspec/specs is the supported contract.
 rules:
@@ -9,4 +9,4 @@ rules:
     - Describe observable behavior with requirements and WHEN/THEN scenarios.
     - Keep requirements limited to named AgentCtl capabilities; do not infer roadmap features.
   design:
-    - Keep command handling, terminal input, manifest parsing, project setup, workspace state, and native agent runtime separate.
+    - Keep command handling, terminal input, manifest parsing, project configuration, workspace state, and native agent runtime separate.

@@ -50,15 +50,15 @@ fn valid_key(key: &str) -> bool {
 pub(super) fn init(shell: Shell) -> String {
     match shell {
         Shell::Bash | Shell::Zsh => format!(
-            "agentctl() {{\n  if [ \"${{1-}}\" = workspace ] && {{ [ \"${{2-}}\" = load ] || [ \"${{2-}}\" = unload ]; }}; then\n    local __agentctl_code\n    __agentctl_code=\"$(command agentctl \"$@\" --shell {})\" || return $?\n    eval \"$__agentctl_code\"\n  else\n    if [ \"${{1-}}\" = start ] && [ -n \"${{2-}}\" ] && [ -z \"${{AGENTCTL_WORKSPACE_ID-}}\" ]; then\n      agentctl workspace load || return $?\n    fi\n    command agentctl \"$@\"\n  fi\n}}\n",
+            "agentctl() {{\n  if [ \"${{1-}}\" = workspace ] && {{ [ -z \"${{2-}}\" ] || [ \"${{2-}}\" = load ] || [ \"${{2-}}\" = unload ]; }}; then\n    local __agentctl_code\n    __agentctl_code=\"$(command agentctl \"$@\" --shell {})\" || return $?\n    eval \"$__agentctl_code\"\n  else\n    if [ \"${{1-}}\" = start ] && [ -n \"${{2-}}\" ] && [ -z \"${{AGENTCTL_WORKSPACE_ID-}}\" ]; then\n      agentctl workspace || return $?\n    fi\n    command agentctl \"$@\"\n  fi\n}}\n",
             shell.name()
         ),
-        Shell::Power => "$global:AgentCtlBinary = (Get-Command agentctl -CommandType Application).Source\nfunction global:agentctl {\n  $items = @($args)\n  if ($items.Count -ge 2 -and $items[0] -eq 'workspace' -and $items[1] -in @('load', 'unload')) {\n    $code = & $global:AgentCtlBinary @items --shell powershell\n    if ($LASTEXITCODE -ne 0) { return }\n    Invoke-Expression ($code -join [Environment]::NewLine)\n  } else {\n    if ($items.Count -ge 2 -and $items[0] -eq 'start' -and -not $env:AGENTCTL_WORKSPACE_ID) {\n      agentctl workspace load\n      if ($LASTEXITCODE -ne 0) { return }\n    }\n    & $global:AgentCtlBinary @items\n  }\n}\n".to_owned(),
+        Shell::Power => "$global:AgentCtlBinary = (Get-Command agentctl -CommandType Application).Source\nfunction global:agentctl {\n  $items = @($args)\n  if ($items.Count -ge 1 -and $items[0] -eq 'workspace' -and ($items.Count -eq 1 -or $items[1] -in @('load', 'unload'))) {\n    $code = & $global:AgentCtlBinary @items --shell powershell\n    if ($LASTEXITCODE -ne 0) { return }\n    Invoke-Expression ($code -join [Environment]::NewLine)\n  } else {\n    if ($items.Count -ge 2 -and $items[0] -eq 'start' -and -not $env:AGENTCTL_WORKSPACE_ID) {\n      agentctl workspace\n      if ($LASTEXITCODE -ne 0) { return }\n    }\n    & $global:AgentCtlBinary @items\n  }\n}\n".to_owned(),
     }
 }
 
 pub(super) fn instructions() -> &'static str {
-    "Workspace shell integration\n\nAn external command cannot change its parent shell. Run the matching initializer in your terminal, or add it to your shell profile:\n\n  bash (~/.bashrc):\n    eval \"$(agentctl workspace shell-init bash)\"\n\n  zsh (~/.zshrc):\n    eval \"$(agentctl workspace shell-init zsh)\"\n\n  PowerShell ($PROFILE):\n    Invoke-Expression (agentctl workspace shell-init powershell | Out-String)\n\nThen use 'agentctl workspace load [PROJECT_ID]' and 'agentctl workspace unload'.\n"
+    "Workspace shell integration\n\nAn external command cannot change its parent shell. Run the matching initializer in your terminal, or add it to your shell profile:\n\n  bash (~/.bashrc):\n    eval \"$(agentctl workspace shell-init bash)\"\n\n  zsh (~/.zshrc):\n    eval \"$(agentctl workspace shell-init zsh)\"\n\n  PowerShell ($PROFILE):\n    Invoke-Expression (agentctl workspace shell-init powershell | Out-String)\n\nThen use 'agentctl workspace' to choose and load a workspace, or 'agentctl workspace load [PROJECT_ID]' and 'agentctl workspace unload'.\n"
 }
 
 fn saved_keys() -> Result<Vec<String>> {

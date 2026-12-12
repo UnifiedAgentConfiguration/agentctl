@@ -12,7 +12,7 @@ pub(super) fn read_optional(path: &Path) -> Result<Option<String>> {
         Ok(meta) if meta.is_file() => fs::read_to_string(path)
             .map(Some)
             .map_err(|e| err(14, format!("Cannot read {}: {e}", path.display()))),
-        Ok(_) => Err(err(14, format!("{} already exists and is not a regular file. Review this destination before setup.", path.display()))),
+        Ok(_) => Err(err(14, format!("{} already exists and is not a regular file. Review this destination before running agentctl apply.", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(err(14, format!("Cannot inspect {}: {e}", path.display()))),
     }

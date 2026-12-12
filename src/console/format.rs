@@ -77,8 +77,6 @@ pub fn labeled(label: &str, value: &str, stderr: bool) {
 
 pub fn error_title<'a>(error: &'a AppError, command: Option<&str>) -> &'a str {
     error.title.as_deref().unwrap_or(match command {
-        Some("init") => "Project initialization error",
-        Some("setup") => "Project setup error",
         Some("start") => "Agent start error",
         Some("doctor") => "Workspace diagnostics error",
         Some("workspace") => "Workspace error",

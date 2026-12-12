@@ -81,7 +81,7 @@ pub fn ensure_checkout(target: &Path, repository: &str) -> Result<(PathBuf, Vec<
             .output()
             .map_err(|e| err(11, format!("Cannot run Git checkout {reference}: {e}")))?;
         if !checkout.status.success() {
-            return Err(err(11, format!("Repository cloned, but ref '{reference}' could not be checked out: {}. The checkout remains at {}; inspect it and rerun setup.", String::from_utf8_lossy(&checkout.stderr).trim(), target.display())));
+            return Err(err(11, format!("Repository cloned, but ref '{reference}' could not be checked out: {}. The checkout remains at {}; inspect it and rerun agentctl apply.", String::from_utf8_lossy(&checkout.stderr).trim(), target.display())));
         }
         changes.push(format!("Checked out Git ref {reference}"));
     }

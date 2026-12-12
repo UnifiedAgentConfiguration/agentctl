@@ -13,10 +13,12 @@ pub fn prepare_workspace(
     config: &Config,
     refresh: bool,
 ) -> Result<Vec<String>> {
-    let root = workspace
-        .target_root
-        .as_ref()
-        .ok_or_else(|| err(10, "Workspace has no code checkout. Run setup first."))?;
+    let root = workspace.target_root.as_ref().ok_or_else(|| {
+        err(
+            10,
+            "Workspace has no code checkout. Run agentctl apply first.",
+        )
+    })?;
     let _guard = lock_project_home(root)?;
     let mut changes = Vec::new();
     for agent in &config.manifest.agents {
@@ -27,7 +29,7 @@ pub fn prepare_workspace(
         };
         if crate::find_executable(native).is_none() {
             changes.push(format!(
-                "Skipped {agent}: native {native} CLI is not available on PATH. Install it, then run 'agentctl update' to configure this agent."
+                "Skipped {agent}: native {native} CLI is not available on PATH. Install it, then run 'agentctl apply' to configure this agent."
             ));
             continue;
         }
@@ -67,7 +69,7 @@ pub fn launch(
             .as_ref()
             .is_some_and(|target| root == *target)
         {
-            return Err(err(10, format!("Project root {} is not bound to the selected workspace. Run 'agentctl setup --target {}'.", root.display(), root.display())));
+            return Err(err(10, format!("Project root {} is not bound to the selected workspace. Run 'agentctl apply --target {}'.", root.display(), root.display())));
         }
         let loaded = crate::config::load(&workspace.config_root)?;
         if !loaded
@@ -76,11 +78,11 @@ pub fn launch(
             .iter()
             .any(|a| a == agent || (native == "claude" && a == "claude-code"))
         {
-            return Err(err(15, format!("Agent {native} is not declared in {}. Add it to agents in project.yaml and run 'agentctl update'.", loaded.root.display())));
+            return Err(err(15, format!("Agent {native} is not declared in {}. Add it to agents in project.yaml and run 'agentctl apply'.", loaded.root.display())));
         }
         let code = workspace::check_installed(workspace)?;
         if code != 0 {
-            return Err(err(code, "Managed workspace has drift. Run 'agentctl doctor' for failing checks, then 'agentctl update'."));
+            return Err(err(code, "Managed workspace has drift. Run 'agentctl doctor' for failing checks, then 'agentctl apply'."));
         }
         config = Some(loaded);
     }

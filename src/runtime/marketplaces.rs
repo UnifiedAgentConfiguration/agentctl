@@ -209,11 +209,11 @@ pub fn sync_marketplaces(
     let mut applied = read_marketplace_marker(&marker)?;
     let expected: Vec<_> = entries.iter().map(|m| marketplace_key(m)).collect();
     if !expected.starts_with(&applied.iter().map(|m| m.key.clone()).collect::<Vec<_>>()) {
-        return Err(err(12, format!("Marketplace declarations changed for {agent} in {}. Remove managed home {} and state {} before setup, or restore the previous source order.",
+        return Err(err(12, format!("Marketplace declarations changed for {agent} in {}. Remove managed home {} and state {} before running agentctl apply, or restore the previous source order.",
             directory.display(), agent_home(agent, directory)?.display(), marker.display())));
     }
     if applied.len() == entries.len() && !marketplaces_current(agent, directory, config) {
-        return Err(err(12, format!("A registered {agent} marketplace is missing from native home {}. Remove state {} after reviewing the home, then rerun setup.", agent_home(agent, directory)?.display(), marker.display())));
+        return Err(err(12, format!("A registered {agent} marketplace is missing from native home {}. Remove state {} after reviewing the home, then rerun agentctl apply.", agent_home(agent, directory)?.display(), marker.display())));
     }
     let mut changes = Vec::new();
     if refresh {
@@ -230,7 +230,7 @@ pub fn sync_marketplaces(
                 )
             })?;
             let action = if agent == "claude" {
-                "update"
+                "apply"
             } else {
                 "upgrade"
             };
@@ -279,7 +279,7 @@ pub fn sync_marketplaces(
     }
     if applied.len() < entries.len() {
         let agent_path = ensure_home(agent, directory)?;
-        let executable = crate::find_executable(agent).ok_or_else(|| err(12, format!("Native {agent} CLI is missing. Install it and ensure it is on PATH before setup.")))?;
+        let executable = crate::find_executable(agent).ok_or_else(|| err(12, format!("Native {agent} CLI is missing. Install it and ensure it is on PATH before running agentctl apply.")))?;
         for entry in entries.iter().skip(applied.len()) {
             let source = marketplace_source(config, entry)?;
             let args = native_marketplace_args(agent, &source, entry);
@@ -312,12 +312,12 @@ pub fn sync_marketplaces(
                 )
             })?;
             if !output.status.success() {
-                return Err(err(12, format!("{agent} marketplace add failed for source '{}' in {}: {}. Check the source, credentials, network access, and native CLI output, then rerun setup.",
+                return Err(err(12, format!("{agent} marketplace add failed for source '{}' in {}: {}. Check the source, credentials, network access, and native CLI output, then rerun agentctl apply.",
                     source, directory.display(), String::from_utf8_lossy(&output.stderr).trim())));
             }
             let name = native_name(&output.stdout, &source, agent)?;
             if applied.iter().any(|item| item.native_name == name) {
-                return Err(err(12, format!("{agent} reported duplicate marketplace name '{name}' for source '{source}'. Give the marketplace manifests distinct names, then reset this managed home and rerun setup.")));
+                return Err(err(12, format!("{agent} reported duplicate marketplace name '{name}' for source '{source}'. Give the marketplace manifests distinct names, then reset this managed home and rerun agentctl apply.")));
             }
             applied.push(AppliedMarketplace {
                 key: marketplace_key(entry),
