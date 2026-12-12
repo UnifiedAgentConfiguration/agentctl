@@ -3,8 +3,8 @@ use super::tui::{self, Tui};
 use crate::config;
 use crate::project;
 use crate::{err, Result};
-use crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Direction, Layout};
+use crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use serde_yaml::{Mapping, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,44 @@ const SECTIONS: [&str; 10] = [
     "Profiles",
     "Skills",
 ];
+const PROJECT_SETTINGS: [usize; 5] = [0, 1, 2, 3, 6];
+const ACTIVATION: [usize; 3] = [5, 8, 9];
+
+fn page_for(section: usize) -> usize {
+    match section {
+        4 => 1,
+        7 => 2,
+        5 | 8 | 9 => 3,
+        _ => 0,
+    }
+}
+
+fn page_sections(page: usize) -> &'static [usize] {
+    match page {
+        0 => &PROJECT_SETTINGS,
+        1 => &[4],
+        2 => &[7],
+        _ => &ACTIVATION,
+    }
+}
+
+fn page_name(page: usize) -> &'static str {
+    [
+        "Project Settings",
+        "Marketplaces",
+        "Project Paths",
+        "Activation",
+    ][page.min(3)]
+}
+
+fn first_section(page: usize) -> usize {
+    match page {
+        0 => PROJECT_SETTINGS[0],
+        1 => 4,
+        2 => 7,
+        _ => ACTIVATION[0],
+    }
+}
 fn section_index(context: &str) -> usize {
     match context {
         "agents" => 1,
@@ -316,6 +354,16 @@ fn edit_node(
                 let field = &names[selected];
                 let value = map.get(key(field)).cloned().unwrap_or(Value::Null);
                 let details = summary(&value);
+                let context_section = section_index(context);
+                let nav_indices = page_sections(page_for(context_section));
+                let nav_labels = nav_indices
+                    .iter()
+                    .map(|index| SECTIONS[*index].to_owned())
+                    .collect::<Vec<_>>();
+                let nav_selected = nav_indices
+                    .iter()
+                    .position(|index| *index == context_section)
+                    .unwrap_or(0);
                 tui.draw(|frame| {
                     let body = tui::shell(
                         frame,
@@ -337,9 +385,9 @@ fn edit_node(
                     tui::list_focus(
                         frame,
                         left,
-                        "SECTIONS",
-                        &SECTIONS.map(str::to_owned),
-                        section_index(context),
+                        page_name(page_for(context_section)).to_uppercase().as_str(),
+                        &nav_labels,
+                        nav_selected,
                         tui::TEAL,
                         false,
                     );
@@ -556,19 +604,18 @@ fn refresh_marketplaces(
             continue;
         }
         tui.draw(|frame| {
-            let body = tui::shell(
+            let body = tui::config_shell(
                 frame,
                 "CONFIG",
-                "FETCHING MARKETPLACES",
-                &format!("Reading Marketplace {} / {}", i + 1, entries.len()),
                 "Fetching catalog metadata",
                 root.file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .as_ref(),
+                "Loading marketplace index",
                 &source,
             );
-            let [left, right] = tui::columns(body);
+            let [left, right] = tui::config_columns(body);
             let labels = entries
                 .iter()
                 .map(|value| marketplace_parts(value).1)
@@ -876,6 +923,229 @@ fn profile_options(infos: &[MarketplaceInfo]) -> Vec<(String, String, String, St
         })
         .collect()
 }
+
+fn marketplace_rows(yaml: &Value, infos: &[MarketplaceInfo]) -> Vec<String> {
+    get(yaml, "marketplaces")
+        .and_then(Value::as_sequence)
+        .map(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let (kind, source, reference) = marketplace_parts(entry);
+                    let name = infos
+                        .get(index)
+                        .and_then(|item| item.name.as_deref())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(&source));
+                    format!(
+                        "{name}  ·  {kind}  ·  {}",
+                        reference.as_deref().unwrap_or(&source)
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn render_marketplace(
+    frame: &mut ratatui::Frame<'_>,
+    left: Rect,
+    right: Rect,
+    yaml: &Value,
+    infos: &[MarketplaceInfo],
+    selected: usize,
+    market_focus: usize,
+    profile_cursor: usize,
+    artefact_cursor: usize,
+) {
+    let rows = marketplace_rows(yaml, infos);
+    let mut list_rows = rows;
+    list_rows.push("＋  Add marketplace".into());
+    tui::config_list(
+        frame,
+        left,
+        "MARKETPLACES",
+        &list_rows,
+        selected,
+        market_focus == 0,
+        if market_focus == 0 {
+            tui::TEAL
+        } else {
+            crate::ui::theme::INSPECTOR_ACCENT
+        },
+    );
+
+    let areas = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(34),
+            Constraint::Length(4),
+            Constraint::Min(6),
+        ])
+        .split(right);
+    let Some(entry) = get(yaml, "marketplaces")
+        .and_then(Value::as_sequence)
+        .and_then(|entries| entries.get(selected))
+    else {
+        tui::config_text(
+            frame,
+            areas[0],
+            "MARKETPLACE DETAILS",
+            &["Select a marketplace to inspect its source and indexed contents.".into()],
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+        let panes = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(50),
+                Constraint::Length(2),
+                Constraint::Min(1),
+            ])
+            .split(areas[2]);
+        tui::config_text(
+            frame,
+            panes[0],
+            "PROFILES",
+            &["No marketplace selected".into()],
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+        tui::config_text(
+            frame,
+            panes[2],
+            "ARTEFACTS",
+            &["No marketplace selected".into()],
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+        return;
+    };
+
+    let (kind, source, reference) = marketplace_parts(entry);
+    let info = infos.get(selected);
+    let name = info
+        .and_then(|item| item.name.as_deref())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| source.rsplit('/').next().unwrap_or(&source));
+    let agentctl_enabled = get(entry, "agentctl")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let plugins_enabled = get(entry, "plugins")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sparse = get(entry, "sparse")
+        .and_then(Value::as_str)
+        .unwrap_or("None");
+    tui::config_text(
+        frame,
+        areas[0],
+        &name.to_uppercase(),
+        &[
+            format!("Source       {source}"),
+            format!(
+                "Type         {}",
+                match kind.as_str() {
+                    "github" => "GitHub",
+                    "remote" => "Remote",
+                    _ => "Local",
+                }
+            ),
+            format!("Ref          {}", reference.as_deref().unwrap_or("default")),
+            format!("Sparse       {sparse}"),
+            format!(
+                "Index        {}",
+                info.map_or("Not loaded", |item| item.status.as_str())
+            ),
+        ],
+        crate::ui::theme::INSPECTOR_ACCENT,
+    );
+
+    let controls = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(50),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .split(areas[1]);
+    tui::status_control(
+        frame,
+        controls[0],
+        "AGENTCTL PROFILES  ·  G",
+        agentctl_enabled,
+    );
+    tui::status_control(frame, controls[2], "NATIVE PLUGINS  ·  P", plugins_enabled);
+
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(54),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .split(areas[2]);
+    let profiles = info
+        .into_iter()
+        .flat_map(|item| item.profiles.iter())
+        .map(|(_, profile, category, _)| format!("{profile}  ·  {category}"))
+        .collect::<Vec<_>>();
+    let mut artefact_rows = info
+        .into_iter()
+        .flat_map(|item| item.plugins.iter())
+        .map(|(id, plugin)| format!("{plugin}  ·  {id}"))
+        .collect::<Vec<_>>();
+    artefact_rows.extend(
+        info.into_iter()
+            .flat_map(|item| item.skills.iter())
+            .map(|skill| format!("Skill  ·  {skill}")),
+    );
+    if profiles.is_empty() {
+        tui::config_text(
+            frame,
+            panes[0],
+            "PROFILES  0",
+            &["No profiles indexed".into()],
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+    } else {
+        tui::config_list(
+            frame,
+            panes[0],
+            &format!("PROFILES  {}", profiles.len()),
+            &profiles,
+            profile_cursor,
+            market_focus == 1,
+            if market_focus == 1 {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+    }
+    if artefact_rows.is_empty() {
+        tui::config_text(
+            frame,
+            panes[2],
+            "ARTEFACTS  0",
+            &["No plugins or skills indexed".into()],
+            crate::ui::theme::INSPECTOR_ACCENT,
+        );
+    } else {
+        tui::config_list(
+            frame,
+            panes[2],
+            &format!("ARTEFACTS  {}", artefact_rows.len()),
+            &artefact_rows,
+            artefact_cursor,
+            market_focus == 2,
+            if market_focus == 2 {
+                tui::TEAL
+            } else {
+                crate::ui::theme::INSPECTOR_ACCENT
+            },
+        );
+    }
+}
+
 fn edit_skill_entry(
     tui: &mut Tui,
     yaml: &mut Value,
@@ -1047,7 +1317,1190 @@ fn section_details(
     }
 }
 
+const PROJECT_SETTING_SECTIONS: [&str; 5] = [
+    "Information",
+    "Agents",
+    "Environment variables",
+    "Specification",
+    "Repository",
+];
+
+#[derive(Clone)]
+enum FormTarget {
+    Information(String),
+    Repository(String),
+    Environment(usize),
+}
+
+#[derive(Clone)]
+enum ChoiceTarget {
+    RepositoryType,
+    SpecificationFramework,
+}
+
+#[derive(Clone)]
+enum BrowserTarget {
+    Specification(String),
+    RepositorySource,
+    TargetDirectory,
+}
+
+struct InputForm {
+    target: FormTarget,
+    labels: Vec<String>,
+    values: Vec<String>,
+    selected: usize,
+    typing: bool,
+    buffer: Vec<char>,
+    cursor: usize,
+}
+
+impl InputForm {
+    fn scalar(target: FormTarget, label: &str, value: String) -> Self {
+        Self {
+            target,
+            labels: vec![label.into()],
+            values: vec![value.clone()],
+            selected: 0,
+            typing: true,
+            buffer: value.chars().collect(),
+            cursor: value.chars().count(),
+        }
+    }
+
+    fn environment(index: usize, key_value: String, value: String) -> Self {
+        Self {
+            target: FormTarget::Environment(index),
+            labels: vec!["Key".into(), "Value".into()],
+            values: vec![key_value, value],
+            selected: 0,
+            typing: false,
+            buffer: Vec::new(),
+            cursor: 0,
+        }
+    }
+
+    fn begin_typing(&mut self) {
+        self.buffer = self.values[self.selected].chars().collect();
+        self.cursor = self.buffer.len();
+        self.typing = true;
+    }
+
+    fn accept_buffer(&mut self) {
+        self.values[self.selected] = self.buffer.iter().collect();
+        self.typing = false;
+    }
+}
+
+struct ChoiceState {
+    target: ChoiceTarget,
+    options: Vec<String>,
+    selected: usize,
+}
+
+struct BrowserState {
+    target: BrowserTarget,
+    current: PathBuf,
+    root_limit: Option<PathBuf>,
+    selected: usize,
+    creating_directory: bool,
+    directory_name: Vec<char>,
+    directory_cursor: usize,
+}
+
+enum InspectorState {
+    View,
+    Input(InputForm),
+    Choice(ChoiceState),
+    Browser(BrowserState),
+}
+
+fn setting_section_rows(yaml: &Value, section: usize, _target: Option<&Path>) -> Vec<String> {
+    let project = get(yaml, "project");
+    match section {
+        0 => ["ID", "Name", "Version"]
+            .iter()
+            .map(|field| (*field).to_owned())
+            .collect(),
+        1 => ["codex", "claude-code"]
+            .iter()
+            .map(|agent| {
+                let active = get(yaml, "agents")
+                    .and_then(Value::as_sequence)
+                    .is_some_and(|agents| agents.iter().any(|entry| entry.as_str() == Some(agent)));
+                let name = if *agent == "codex" {
+                    "OpenAI Codex"
+                } else {
+                    "Claude Code"
+                };
+                format!("{}  {name} ({agent})", if active { "[✓]" } else { "[ ]" })
+            })
+            .collect(),
+        2 => {
+            let mut rows = project
+                .and_then(|value| get(value, "environmentVariables"))
+                .and_then(Value::as_sequence)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            get(entry, "key")
+                                .and_then(Value::as_str)
+                                .unwrap_or("(unnamed variable)")
+                                .to_owned()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            rows.push("＋ Add variable".into());
+            rows
+        }
+        3 => {
+            let docs = project.and_then(|value| get(value, "documentation"));
+            let enabled = |group: &str| {
+                docs.and_then(|value| get(value, group))
+                    .and_then(|value| get(value, "enabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            };
+            let framework = project
+                .and_then(|value| get(value, "specification"))
+                .and_then(|value| get(value, "type"))
+                .and_then(Value::as_str)
+                .unwrap_or("openspec");
+            let spec_enabled = project
+                .and_then(|value| get(value, "specification"))
+                .and_then(|value| get(value, "enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            vec![
+                format!("{}  Arc42", if enabled("arc42") { "[✓]" } else { "[ ]" }),
+                format!("{}  ADRs", if enabled("adr") { "[✓]" } else { "[ ]" }),
+                format!(
+                    "{}  Spec-Driven · {}",
+                    if spec_enabled { "[✓]" } else { "[ ]" },
+                    framework
+                ),
+            ]
+        }
+        _ => {
+            vec![
+                "Type".into(),
+                "Source".into(),
+                "Ref".into(),
+                "Target Directory".into(),
+            ]
+        }
+    }
+}
+
+fn setting_value_preview(
+    yaml: &Value,
+    section: usize,
+    row: usize,
+    target: Option<&Path>,
+) -> (String, Vec<String>) {
+    let project = get(yaml, "project");
+    match section {
+        0 => {
+            let field = ["id", "name", "version"][row.min(2)];
+            let title = ["Project ID", "Project name", "Version"][row.min(2)];
+            (
+                title.into(),
+                vec![get(yaml, field).map(string).unwrap_or_default()],
+            )
+        }
+        1 => (String::new(), Vec::new()),
+        2 => {
+            let entries = project
+                .and_then(|value| get(value, "environmentVariables"))
+                .and_then(Value::as_sequence);
+            if let Some(entry) = entries.and_then(|entries| entries.get(row)) {
+                (
+                    "ENVIRONMENT VARIABLE".into(),
+                    vec![
+                        format!(
+                            "Key    {}",
+                            get(entry, "key").map(string).unwrap_or_default()
+                        ),
+                        format!(
+                            "Value  {}",
+                            get(entry, "value").map(string).unwrap_or_default()
+                        ),
+                    ],
+                )
+            } else {
+                (String::new(), Vec::new())
+            }
+        }
+        3 => match row.min(2) {
+            0 | 1 => {
+                let group = if row == 0 { "arc42" } else { "adr" };
+                let document = project
+                    .and_then(|value| get(value, "documentation"))
+                    .and_then(|value| get(value, group));
+                (
+                    if row == 0 { "Arc42" } else { "ADRs" }.into(),
+                    vec![
+                        format!(
+                            "Enabled  {}",
+                            document
+                                .and_then(|value| get(value, "enabled"))
+                                .map(string)
+                                .unwrap_or_default()
+                        ),
+                        format!(
+                            "Path     {}",
+                            document
+                                .and_then(|value| get(value, "path"))
+                                .map(string)
+                                .unwrap_or_default()
+                        ),
+                    ],
+                )
+            }
+            _ => {
+                let spec = project.and_then(|value| get(value, "specification"));
+                (
+                    "Spec-Driven".into(),
+                    vec![
+                        format!(
+                            "Enabled  {}",
+                            spec.and_then(|value| get(value, "enabled"))
+                                .map(string)
+                                .unwrap_or_default()
+                        ),
+                        format!(
+                            "Framework  {}",
+                            spec.and_then(|value| get(value, "type"))
+                                .map(string)
+                                .unwrap_or_default()
+                        ),
+                    ],
+                )
+            }
+        },
+        _ => {
+            let repository = project.and_then(|value| get(value, "repository"));
+            let (title, value) = match row.min(3) {
+                0 => (
+                    "Repository type",
+                    repository
+                        .and_then(|value| get(value, "type"))
+                        .map(string)
+                        .unwrap_or_default(),
+                ),
+                1 => (
+                    "Repository source",
+                    repository
+                        .and_then(|value| get(value, "source"))
+                        .map(string)
+                        .unwrap_or_default(),
+                ),
+                2 => (
+                    "Repository ref",
+                    repository
+                        .and_then(|value| get(value, "ref"))
+                        .filter(|value| !value.is_null())
+                        .map(string)
+                        .unwrap_or_default(),
+                ),
+                _ => (
+                    "Target directory",
+                    target
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default(),
+                ),
+            };
+            (
+                title.into(),
+                vec![if value.is_empty() {
+                    "Not set".into()
+                } else {
+                    value
+                }],
+            )
+        }
+    }
+}
+
+fn environment_entries_mut(yaml: &mut Value) -> Option<&mut Vec<Value>> {
+    get_mut(yaml, "project")
+        .and_then(|project| get_mut(project, "environmentVariables"))
+        .and_then(Value::as_sequence_mut)
+}
+
+fn toggle_setting(yaml: &mut Value, section: usize, row: usize) {
+    match section {
+        1 => {
+            let Some(agents) = get_mut(yaml, "agents").and_then(Value::as_sequence_mut) else {
+                return;
+            };
+            let agent = ["codex", "claude-code"][row.min(1)];
+            if agents.iter().any(|value| value.as_str() == Some(agent)) {
+                if agents.len() > 1 {
+                    agents.retain(|value| value.as_str() != Some(agent));
+                }
+            } else {
+                agents.push(key(agent));
+            }
+        }
+        3 if row < 2 => {
+            let group = if row == 0 { "arc42" } else { "adr" };
+            let Some(doc) = get_mut(yaml, "project")
+                .and_then(|project| get_mut(project, "documentation"))
+                .and_then(|documentation| get_mut(documentation, group))
+            else {
+                return;
+            };
+            let enabled = get(doc, "enabled").and_then(Value::as_bool).unwrap_or(true);
+            if let Some(map) = doc.as_mapping_mut() {
+                map.insert(key("enabled"), Value::Bool(!enabled));
+            }
+        }
+        3 => {
+            let Some(spec) =
+                get_mut(yaml, "project").and_then(|project| get_mut(project, "specification"))
+            else {
+                return;
+            };
+            let enabled = get(spec, "enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if let Some(map) = spec.as_mapping_mut() {
+                map.insert(key("enabled"), Value::Bool(!enabled));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_form(yaml: &mut Value, form: &InputForm) {
+    match &form.target {
+        FormTarget::Information(field) => {
+            if let Some(root) = yaml.as_mapping_mut() {
+                root.insert(key(field), key(&form.values[0]));
+            }
+        }
+        FormTarget::Repository(field) => {
+            if let Some(repository) =
+                get_mut(yaml, "project").and_then(|project| get_mut(project, "repository"))
+            {
+                if let Some(map) = repository.as_mapping_mut() {
+                    map.insert(
+                        key(field),
+                        if field == "ref" && form.values[0].is_empty() {
+                            Value::Null
+                        } else {
+                            key(&form.values[0])
+                        },
+                    );
+                }
+            }
+        }
+        FormTarget::Environment(index) => {
+            let Some(entries) = environment_entries_mut(yaml) else {
+                return;
+            };
+            while entries.len() <= *index {
+                entries.push(template("environmentVariables"));
+            }
+            if let Some(map) = entries[*index].as_mapping_mut() {
+                map.insert(key("key"), key(&form.values[0]));
+                map.insert(key("value"), key(&form.values[1]));
+            }
+        }
+    }
+}
+
+fn directory_rows(browser: &BrowserState) -> (Vec<String>, Vec<PathBuf>, bool) {
+    let mut directories = fs::read_dir(&browser.current)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_dir() && path.file_name().is_none_or(|name| name != ".git"))
+        .collect::<Vec<_>>();
+    directories.sort();
+    let parent_allowed = browser.current.parent().is_some_and(|parent| {
+        browser
+            .root_limit
+            .as_ref()
+            .is_none_or(|limit| parent.starts_with(limit))
+    });
+    let mut rows = vec!["Use this directory".into()];
+    if parent_allowed {
+        rows.push("..  Parent directory".into());
+    }
+    if !matches!(browser.target, BrowserTarget::RepositorySource) {
+        rows.push("＋ New directory".into());
+    }
+    rows.extend(directories.iter().map(|path| {
+        format!(
+            "▸ {}/",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )
+    }));
+    (rows, directories, parent_allowed)
+}
+
+fn set_specification_path(yaml: &mut Value, group: &str, path: String) {
+    if let Some(document) = get_mut(yaml, "project")
+        .and_then(|project| get_mut(project, "documentation"))
+        .and_then(|documentation| get_mut(documentation, group))
+    {
+        if let Some(map) = document.as_mapping_mut() {
+            map.insert(key("path"), key(&path));
+        }
+    }
+}
+
+fn set_repository_source(yaml: &mut Value, source: String) {
+    if let Some(repository) =
+        get_mut(yaml, "project").and_then(|project| get_mut(project, "repository"))
+    {
+        if let Some(map) = repository.as_mapping_mut() {
+            map.insert(key("source"), key(&source));
+        }
+    }
+}
+
 pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<ConfigResult>> {
+    let path = root.join("project.yaml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => default_manifest(root),
+        Err(error) => return Err(err(11, format!("Cannot read {}: {error}", path.display()))),
+    };
+    let parsed = serde_yaml::from_str::<Value>(&text)
+        .map_err(|error| err(11, format!("Cannot parse {}: {error}", path.display())))?;
+    let mut yaml = config::normalize_manifest(parsed);
+    if let Some(map) = yaml.as_mapping_mut() {
+        map.entry(key("version")).or_insert(key("0.1.0"));
+        map.entry(key("agents"))
+            .or_insert_with(|| Value::Sequence(vec![key("codex"), key("claude-code")]));
+        let project = map
+            .entry(key("project"))
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        let project = project.as_mapping_mut().expect("project mapping");
+        for field in ["environmentVariables", "plugins", "skills", "paths"] {
+            project
+                .entry(key(field))
+                .or_insert(Value::Sequence(Vec::new()));
+        }
+        project.entry(key("documentation")).or_insert_with(|| {
+            serde_yaml::from_str(
+                "arc42: {enabled: true, path: docs/arc42}\nadr: {enabled: true, path: docs/adrs}\n",
+            )
+            .expect("default documentation")
+        });
+        project.entry(key("specification")).or_insert_with(|| {
+            serde_yaml::from_str("enabled: true\ntype: openspec\n").expect("default specification")
+        });
+        project.entry(key("repository")).or_insert_with(|| {
+            serde_yaml::from_str("type: github\nsource: ''\nref: null\n")
+                .expect("default repository")
+        });
+        if let Some(specification) = project.get_mut(key("specification")) {
+            fill_optional(specification, "specification");
+        }
+        if let Some(repository) = project.get_mut(key("repository")) {
+            fill_optional(repository, "repository");
+        }
+    }
+    let workspace = get(&yaml, "name")
+        .map(string)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            root.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+    let config_dir = root.display().to_string();
+    let tabs = ["Project Settings", "Marketplaces", "Project Paths"];
+    let mut active_tab = 0usize;
+    let mut selected_section = 0usize;
+    let mut field_cursor = 0usize;
+    let mut column_focus = 0usize;
+    let mut target = initial_target;
+    let mut inspector = InspectorState::View;
+    let mut notice = String::new();
+    let mut tui = Tui::new()?;
+    loop {
+        let field_rows = setting_section_rows(&yaml, selected_section, target.as_deref());
+        field_cursor = field_cursor.min(field_rows.len().saturating_sub(1));
+        let status = if !notice.is_empty() {
+            notice.clone()
+        } else {
+            match inspector {
+                InspectorState::View => "Ready".into(),
+                InspectorState::Input(_) => "Editing".into(),
+                InspectorState::Choice(_) => "Choose an option".into(),
+                InspectorState::Browser(_) => "Browsing directories".into(),
+            }
+        };
+        let keys = match &inspector {
+            InspectorState::Input(form) if matches!(form.target, FormTarget::Environment(_)) => {
+                if form.typing {
+                    "Type value  ·  Enter Save field  ·  Esc Cancel"
+                } else {
+                    "↑↓ Fields  ·  Enter Edit  ·  Esc Cancel"
+                }
+            }
+            InspectorState::Input(_) => "Type value  ·  Enter Save  ·  Esc Cancel",
+            InspectorState::Choice(_) => "↑↓ Option  ·  Enter Select  ·  Esc Back",
+            InspectorState::Browser(browser) if browser.creating_directory => {
+                "Type directory name  ·  Enter Create  ·  Esc Cancel"
+            }
+            InspectorState::Browser(browser)
+                if !matches!(&browser.target, BrowserTarget::RepositorySource) =>
+            {
+                "↑↓ Directory  ·  Enter Open / Select  ·  n New directory  ·  Esc Back"
+            }
+            InspectorState::Browser(_) => "↑↓ Directory  ·  Enter Open / Select  ·  Esc Back",
+            InspectorState::View if active_tab == 0 && column_focus == 0 => {
+                "↑↓ Sections  ·  Enter Select  ·  Tab Switch tab  ·  f Finish  ·  Esc Exit"
+            }
+            InspectorState::View
+                if active_tab == 0 && column_focus == 1 && selected_section == 1 =>
+            {
+                "↑↓ Agents  ·  Space Toggle  ·  ← Back  ·  f Finish"
+            }
+            InspectorState::View
+                if active_tab == 0 && column_focus == 1 && selected_section == 2 =>
+            {
+                "↑↓ Variables  ·  Enter Edit  ·  a Add  ·  x Remove  ·  ← Back  ·  f Finish"
+            }
+            InspectorState::View
+                if active_tab == 0 && column_focus == 1 && selected_section == 3 =>
+            {
+                "↑↓ Options  ·  Space Toggle  ·  Enter Browse / Select  ·  ← Back  ·  f Finish"
+            }
+            InspectorState::View if active_tab == 0 && column_focus == 1 => {
+                "↑↓ Fields  ·  Enter Edit / Open  ·  ← Back  ·  f Finish"
+            }
+            _ => "← → / Tab Switch tabs  ·  Esc Exit",
+        };
+        tui.draw(|frame| {
+            let body = tui::config_shell(frame, "config", keys, &workspace, &config_dir, &status);
+            let content = tui::config_tabs(frame, body, &tabs, active_tab);
+            if active_tab != 0 {
+                let dummy = format!("{} view is empty for now", tabs[active_tab]);
+                frame.render_widget(
+                    ratatui::widgets::Paragraph::new(dummy)
+                        .alignment(ratatui::layout::Alignment::Center)
+                        .style(ratatui::style::Style::default().fg(tui::TEXT).bg(tui::BG)),
+                    content,
+                );
+                return;
+            }
+
+            let [sections_area, fields_area, inspector_area] =
+                tui::config_settings_columns(content);
+            tui::config_list(
+                frame,
+                sections_area,
+                "PROJECT SETTINGS",
+                &PROJECT_SETTING_SECTIONS.map(str::to_owned),
+                selected_section,
+                column_focus == 0 && matches!(inspector, InspectorState::View),
+                if column_focus == 0 {
+                    tui::TEAL
+                } else {
+                    crate::ui::theme::INSPECTOR_ACCENT
+                },
+            );
+            tui::config_list(
+                frame,
+                fields_area,
+                PROJECT_SETTING_SECTIONS[selected_section],
+                &field_rows,
+                field_cursor,
+                column_focus == 1 && matches!(inspector, InspectorState::View),
+                if column_focus == 1 && matches!(inspector, InspectorState::View) {
+                    tui::TEAL
+                } else {
+                    crate::ui::theme::INSPECTOR_ACCENT
+                },
+            );
+
+            match &inspector {
+                InspectorState::View => {
+                    let (title, lines) = setting_value_preview(
+                        &yaml,
+                        selected_section,
+                        field_cursor,
+                        target.as_deref(),
+                    );
+                    tui::config_text(
+                        frame,
+                        inspector_area,
+                        &title,
+                        &lines,
+                        crate::ui::theme::INSPECTOR_ACCENT,
+                    );
+                }
+                InspectorState::Input(form) => {
+                    let title = match form.target {
+                        FormTarget::Information(ref field) => {
+                            format!("Value for {}", field.to_uppercase())
+                        }
+                        FormTarget::Repository(ref field) => {
+                            format!("Value for {}", field.to_uppercase())
+                        }
+                        FormTarget::Environment(_) => "Environment variable".into(),
+                    };
+                    let lines = form
+                        .labels
+                        .iter()
+                        .enumerate()
+                        .map(|(index, label)| {
+                            let value = if form.typing && form.selected == index {
+                                let mut shown = form.buffer.clone();
+                                shown.insert(form.cursor, '▏');
+                                shown.iter().collect::<String>()
+                            } else {
+                                form.values[index].clone()
+                            };
+                            format!(
+                                "{}{}  {}",
+                                if form.selected == index { "▸ " } else { "  " },
+                                label,
+                                value
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    tui::config_text(frame, inspector_area, &title, &lines, tui::TEAL);
+                }
+                InspectorState::Choice(choice) => {
+                    let title = match choice.target {
+                        ChoiceTarget::RepositoryType => "REPOSITORY TYPE",
+                        ChoiceTarget::SpecificationFramework => "SPECIFICATION FRAMEWORK",
+                    };
+                    tui::config_list(
+                        frame,
+                        inspector_area,
+                        title,
+                        &choice.options,
+                        choice.selected,
+                        true,
+                        tui::TEAL,
+                    );
+                }
+                InspectorState::Browser(browser) => {
+                    let (rows, _, _) = directory_rows(browser);
+                    let path_label = if browser.creating_directory {
+                        let mut name = browser.directory_name.clone();
+                        name.insert(browser.directory_cursor, '▏');
+                        format!("New directory: {}", name.iter().collect::<String>())
+                    } else {
+                        browser.current.display().to_string()
+                    };
+                    tui::config_browser(
+                        frame,
+                        inspector_area,
+                        &path_label,
+                        &rows,
+                        browser.selected.min(rows.len().saturating_sub(1)),
+                        true,
+                        tui::TEAL,
+                    );
+                }
+            }
+        })?;
+
+        let key_event = tui.key()?;
+        if let InspectorState::Input(form) = &mut inspector {
+            if form.typing {
+                match key_event.code {
+                    KeyCode::Enter => {
+                        form.accept_buffer();
+                        if !matches!(form.target, FormTarget::Environment(_)) {
+                            apply_form(&mut yaml, form);
+                            inspector = InspectorState::View;
+                            notice.clear();
+                        } else if form.selected + 1 == form.values.len() {
+                            apply_form(&mut yaml, form);
+                            inspector = InspectorState::View;
+                            notice.clear();
+                        }
+                    }
+                    KeyCode::Esc => {
+                        inspector = InspectorState::View;
+                        notice.clear();
+                    }
+                    KeyCode::Left => form.cursor = form.cursor.saturating_sub(1),
+                    KeyCode::Right => form.cursor = (form.cursor + 1).min(form.buffer.len()),
+                    KeyCode::Home => form.cursor = 0,
+                    KeyCode::End => form.cursor = form.buffer.len(),
+                    KeyCode::Backspace if form.cursor > 0 => {
+                        form.buffer.remove(form.cursor - 1);
+                        form.cursor -= 1;
+                    }
+                    KeyCode::Delete if form.cursor < form.buffer.len() => {
+                        form.buffer.remove(form.cursor);
+                    }
+                    KeyCode::Char('u') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+                        form.buffer.clear();
+                        form.cursor = 0;
+                    }
+                    KeyCode::Char(c)
+                        if !key_event.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key_event.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        form.buffer.insert(form.cursor, c);
+                        form.cursor += 1;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+        }
+
+        if matches!(inspector, InspectorState::Input(_)) {
+            match key_event.code {
+                KeyCode::Esc => {
+                    inspector = InspectorState::View;
+                    notice.clear();
+                }
+                KeyCode::Up => {
+                    if let InspectorState::Input(form) = &mut inspector {
+                        form.selected = form.selected.saturating_sub(1);
+                    }
+                }
+                KeyCode::Down => {
+                    if let InspectorState::Input(form) = &mut inspector {
+                        let last = form.values.len().saturating_sub(1);
+                        form.selected = (form.selected + 1).min(last);
+                    }
+                }
+                KeyCode::Enter => {
+                    if let InspectorState::Input(form) = &mut inspector {
+                        form.begin_typing();
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if let InspectorState::Choice(choice) = &mut inspector {
+            match key_event.code {
+                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Up => choice.selected = choice.selected.saturating_sub(1),
+                KeyCode::Down => {
+                    choice.selected =
+                        (choice.selected + 1).min(choice.options.len().saturating_sub(1))
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    match choice.target {
+                        ChoiceTarget::RepositoryType => {
+                            if let Some(repo) =
+                                get_mut(&mut yaml, "project").and_then(|p| get_mut(p, "repository"))
+                            {
+                                if let Some(map) = repo.as_mapping_mut() {
+                                    map.insert(key("type"), key(&choice.options[choice.selected]));
+                                }
+                            }
+                        }
+                        ChoiceTarget::SpecificationFramework => {
+                            if let Some(spec) = get_mut(&mut yaml, "project")
+                                .and_then(|p| get_mut(p, "specification"))
+                            {
+                                if let Some(map) = spec.as_mapping_mut() {
+                                    map.insert(key("type"), key(&choice.options[choice.selected]));
+                                }
+                            }
+                        }
+                    }
+                    inspector = InspectorState::View;
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if let InspectorState::Browser(browser) = &mut inspector {
+            if browser.creating_directory {
+                match key_event.code {
+                    KeyCode::Esc => {
+                        browser.creating_directory = false;
+                        browser.directory_name.clear();
+                    }
+                    KeyCode::Enter => {
+                        let name = browser.directory_name.iter().collect::<String>();
+                        let name = name.trim();
+                        if name.is_empty()
+                            || name.contains('/')
+                            || name.contains('\\')
+                            || name == "."
+                            || name == ".."
+                        {
+                            notice = "Enter a valid directory name".into();
+                        } else {
+                            match fs::create_dir(browser.current.join(name)) {
+                                Ok(()) => {
+                                    browser.creating_directory = false;
+                                    browser.directory_name.clear();
+                                    notice = format!("Created directory {name}");
+                                }
+                                Err(error) => notice = format!("Cannot create directory: {error}"),
+                            }
+                        }
+                    }
+                    KeyCode::Left => {
+                        browser.directory_cursor = browser.directory_cursor.saturating_sub(1)
+                    }
+                    KeyCode::Right => {
+                        browser.directory_cursor =
+                            (browser.directory_cursor + 1).min(browser.directory_name.len())
+                    }
+                    KeyCode::Home => browser.directory_cursor = 0,
+                    KeyCode::End => browser.directory_cursor = browser.directory_name.len(),
+                    KeyCode::Backspace if browser.directory_cursor > 0 => {
+                        browser.directory_name.remove(browser.directory_cursor - 1);
+                        browser.directory_cursor -= 1;
+                    }
+                    KeyCode::Delete if browser.directory_cursor < browser.directory_name.len() => {
+                        browser.directory_name.remove(browser.directory_cursor);
+                    }
+                    KeyCode::Char(character)
+                        if !key_event.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key_event.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        browser
+                            .directory_name
+                            .insert(browser.directory_cursor, character);
+                        browser.directory_cursor += 1;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let (rows, dirs, parent_allowed) = directory_rows(browser);
+            browser.selected = browser.selected.min(rows.len().saturating_sub(1));
+            match key_event.code {
+                KeyCode::Esc => inspector = InspectorState::View,
+                KeyCode::Up => browser.selected = browser.selected.saturating_sub(1),
+                KeyCode::Down => {
+                    browser.selected = (browser.selected + 1).min(rows.len().saturating_sub(1))
+                }
+                KeyCode::Char('n')
+                    if !matches!(&browser.target, BrowserTarget::RepositorySource) =>
+                {
+                    browser.creating_directory = true;
+                    browser.directory_name.clear();
+                    browser.directory_cursor = 0;
+                    notice.clear();
+                }
+                KeyCode::Enter | KeyCode::Right => {
+                    if browser.selected == 0 {
+                        match &browser.target {
+                            BrowserTarget::TargetDirectory => {
+                                target = Some(browser.current.clone())
+                            }
+                            BrowserTarget::Specification(field) => {
+                                if let Ok(relative) = browser.current.strip_prefix(root) {
+                                    set_specification_path(
+                                        &mut yaml,
+                                        field,
+                                        relative.to_string_lossy().to_string(),
+                                    );
+                                }
+                            }
+                            BrowserTarget::RepositorySource => {
+                                set_repository_source(
+                                    &mut yaml,
+                                    browser.current.display().to_string(),
+                                );
+                            }
+                        }
+                        inspector = InspectorState::View;
+                    } else if parent_allowed && browser.selected == 1 {
+                        if let Some(parent) = browser.current.parent() {
+                            browser.current = parent.to_path_buf();
+                            browser.selected = 0;
+                        }
+                    } else {
+                        let has_create_row =
+                            !matches!(&browser.target, BrowserTarget::RepositorySource);
+                        let create_index = 1 + usize::from(parent_allowed);
+                        if has_create_row && browser.selected == create_index {
+                            browser.creating_directory = true;
+                            browser.directory_name.clear();
+                            browser.directory_cursor = 0;
+                            continue;
+                        }
+                        let first_directory =
+                            1 + usize::from(parent_allowed) + usize::from(has_create_row);
+                        let index = browser.selected.saturating_sub(first_directory);
+                        if let Some(path) = dirs.get(index) {
+                            browser.current = path.clone();
+                            browser.selected = 0;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if key_event.code == KeyCode::Char('f') {
+            let choice = tui.confirm(
+                "CONFIG",
+                "Save project.yaml and apply it to the target?",
+                &["Save and apply", "Save only", "Continue editing"],
+            )?;
+            if let Some(choice @ (0 | 1)) = choice {
+                let serialized = serde_yaml::to_string(&config::public_manifest(yaml.clone()))
+                    .map_err(|error| err(11, format!("Cannot serialize project.yaml: {error}")))?;
+                if let Err(error) = config::validate_text(root, &serialized) {
+                    notice = error.message;
+                    continue;
+                }
+                if choice == 0 && target.is_none() {
+                    active_tab = 0;
+                    selected_section = 4;
+                    field_cursor = 3;
+                    column_focus = 1;
+                    notice = "Choose a target directory before applying".into();
+                    continue;
+                }
+                return Ok(Some(ConfigResult {
+                    yaml: serialized,
+                    target,
+                    apply: choice == 0,
+                    checkout: false,
+                    configure_profiles: false,
+                }));
+            }
+            continue;
+        }
+
+        if key_event.code == KeyCode::Tab || key_event.code == KeyCode::BackTab {
+            active_tab = if key_event.code == KeyCode::Tab {
+                (active_tab + 1) % tabs.len()
+            } else {
+                (active_tab + tabs.len() - 1) % tabs.len()
+            };
+            column_focus = 0;
+            continue;
+        }
+        match key_event.code {
+            KeyCode::Esc | KeyCode::Char('q') if column_focus == 0 => return Ok(None),
+            KeyCode::Esc | KeyCode::Left if column_focus == 1 => column_focus = 0,
+            KeyCode::Left if column_focus == 0 => {
+                active_tab = (active_tab + tabs.len() - 1) % tabs.len()
+            }
+            KeyCode::Right if column_focus == 0 && active_tab == 0 => column_focus = 1,
+            KeyCode::Right if column_focus == 0 => active_tab = (active_tab + 1) % tabs.len(),
+            KeyCode::Up if column_focus == 0 && active_tab == 0 => {
+                selected_section = selected_section.saturating_sub(1)
+            }
+            KeyCode::Down if column_focus == 0 && active_tab == 0 => {
+                selected_section = (selected_section + 1).min(PROJECT_SETTING_SECTIONS.len() - 1)
+            }
+            KeyCode::Up if column_focus == 1 && active_tab == 0 => {
+                field_cursor = field_cursor.saturating_sub(1)
+            }
+            KeyCode::Down if column_focus == 1 && active_tab == 0 => {
+                field_cursor = (field_cursor + 1).min(
+                    setting_section_rows(&yaml, selected_section, target.as_deref())
+                        .len()
+                        .saturating_sub(1),
+                )
+            }
+            KeyCode::Enter if column_focus == 0 && active_tab == 0 => {
+                column_focus = 1;
+                field_cursor = 0;
+            }
+            KeyCode::Enter if column_focus == 1 && active_tab == 0 => {
+                notice.clear();
+                match selected_section {
+                    0 => {
+                        let field = ["id", "name", "version"][field_cursor.min(2)];
+                        let initial = get(&yaml, field).map(string).unwrap_or_default();
+                        inspector = InspectorState::Input(InputForm::scalar(
+                            FormTarget::Information(field.into()),
+                            field,
+                            initial,
+                        ));
+                    }
+                    1 => toggle_setting(&mut yaml, selected_section, field_cursor),
+                    2 => {
+                        let count = get(&yaml, "project")
+                            .and_then(|project| get(project, "environmentVariables"))
+                            .and_then(Value::as_sequence)
+                            .map_or(0, Vec::len);
+                        if field_cursor >= count {
+                            inspector = InspectorState::Input(InputForm::environment(
+                                count,
+                                String::new(),
+                                String::new(),
+                            ));
+                        } else {
+                            let entry = get(&yaml, "project")
+                                .and_then(|project| get(project, "environmentVariables"))
+                                .and_then(Value::as_sequence)
+                                .and_then(|entries| entries.get(field_cursor));
+                            inspector = InspectorState::Input(InputForm::environment(
+                                field_cursor,
+                                entry
+                                    .and_then(|value| get(value, "key"))
+                                    .map(string)
+                                    .unwrap_or_default(),
+                                entry
+                                    .and_then(|value| get(value, "value"))
+                                    .map(string)
+                                    .unwrap_or_default(),
+                            ));
+                        }
+                    }
+                    3 if field_cursor < 2 => {
+                        let group = if field_cursor == 0 { "arc42" } else { "adr" };
+                        let current = get(&yaml, "project")
+                            .and_then(|project| get(project, "documentation"))
+                            .and_then(|docs| get(docs, group))
+                            .and_then(|doc| get(doc, "path"))
+                            .map(string)
+                            .unwrap_or_default();
+                        let preferred = root.join(current);
+                        let start = if preferred.is_dir() {
+                            preferred
+                        } else {
+                            root.to_path_buf()
+                        };
+                        inspector = InspectorState::Browser(BrowserState {
+                            target: BrowserTarget::Specification(group.into()),
+                            current: start,
+                            root_limit: Some(root.to_path_buf()),
+                            selected: 0,
+                            creating_directory: false,
+                            directory_name: Vec::new(),
+                            directory_cursor: 0,
+                        });
+                    }
+                    3 => {
+                        let current = get(&yaml, "project")
+                            .and_then(|project| get(project, "specification"))
+                            .and_then(|spec| get(spec, "type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("openspec");
+                        inspector = InspectorState::Choice(ChoiceState {
+                            target: ChoiceTarget::SpecificationFramework,
+                            options: vec!["openspec".into(), "speckit".into()],
+                            selected: usize::from(current == "speckit"),
+                        });
+                    }
+                    _ => match field_cursor.min(3) {
+                        0 => {
+                            let current = get(&yaml, "project")
+                                .and_then(|project| get(project, "repository"))
+                                .and_then(|repo| get(repo, "type"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("github");
+                            let options = vec!["github".into(), "remote".into(), "local".into()];
+                            inspector = InspectorState::Choice(ChoiceState {
+                                target: ChoiceTarget::RepositoryType,
+                                selected: options
+                                    .iter()
+                                    .position(|option| option == current)
+                                    .unwrap_or(0),
+                                options,
+                            });
+                        }
+                        1 | 2 => {
+                            let field = if field_cursor == 1 { "source" } else { "ref" };
+                            let repository_type = get(&yaml, "project")
+                                .and_then(|project| get(project, "repository"))
+                                .and_then(|repository| get(repository, "type"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("github");
+                            if field == "source" && repository_type == "local" {
+                                let current = get(&yaml, "project")
+                                    .and_then(|project| get(project, "repository"))
+                                    .and_then(|repository| get(repository, "source"))
+                                    .map(string)
+                                    .map(PathBuf::from);
+                                let start = current
+                                    .filter(|path| path.is_dir())
+                                    .or_else(|| root.parent().map(Path::to_path_buf))
+                                    .unwrap_or_else(|| root.to_path_buf());
+                                inspector = InspectorState::Browser(BrowserState {
+                                    target: BrowserTarget::RepositorySource,
+                                    current: start,
+                                    root_limit: None,
+                                    selected: 0,
+                                    creating_directory: false,
+                                    directory_name: Vec::new(),
+                                    directory_cursor: 0,
+                                });
+                                continue;
+                            }
+                            let initial = get(&yaml, "project")
+                                .and_then(|project| get(project, "repository"))
+                                .and_then(|repo| get(repo, field))
+                                .filter(|value| !value.is_null())
+                                .map(string)
+                                .unwrap_or_default();
+                            inspector = InspectorState::Input(InputForm::scalar(
+                                FormTarget::Repository(field.into()),
+                                field,
+                                initial,
+                            ));
+                        }
+                        _ => {
+                            let start = target
+                                .as_deref()
+                                .filter(|path| path.is_dir())
+                                .or_else(|| root.parent())
+                                .unwrap_or(root)
+                                .to_path_buf();
+                            inspector = InspectorState::Browser(BrowserState {
+                                target: BrowserTarget::TargetDirectory,
+                                current: start,
+                                root_limit: None,
+                                selected: 0,
+                                creating_directory: false,
+                                directory_name: Vec::new(),
+                                directory_cursor: 0,
+                            });
+                        }
+                    },
+                }
+            }
+            KeyCode::Char(' ')
+                if column_focus == 1 && active_tab == 0 && matches!(selected_section, 1 | 3) =>
+            {
+                toggle_setting(&mut yaml, selected_section, field_cursor);
+            }
+            KeyCode::Char('a') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
+                let index = get(&yaml, "project")
+                    .and_then(|project| get(project, "environmentVariables"))
+                    .and_then(Value::as_sequence)
+                    .map_or(0, Vec::len);
+                inspector = InspectorState::Input(InputForm::environment(
+                    index,
+                    String::new(),
+                    String::new(),
+                ));
+            }
+            KeyCode::Char('x') if column_focus == 1 && active_tab == 0 && selected_section == 2 => {
+                if let Some(entries) = environment_entries_mut(&mut yaml) {
+                    if field_cursor < entries.len() {
+                        entries.remove(field_cursor);
+                        field_cursor = field_cursor.min(entries.len());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn run_previous(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<ConfigResult>> {
     let path = root.join("project.yaml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1084,74 +2537,289 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
     let mut selected = 0usize;
     let mut focus_right = false;
     let mut right_cursor = 0usize;
+    let mut market_focus = 0usize;
+    let mut profile_cursor = 0usize;
+    let mut artefact_cursor = 0usize;
+    let mut last_market_cursor = usize::MAX;
     let sections = SECTIONS;
     let mut notice = String::new();
     loop {
-        tui.pin_navigation(&SECTIONS, selected);
+        let page = page_for(selected);
+        let visible_sections = page_sections(page);
+        let section_labels = visible_sections
+            .iter()
+            .map(|index| sections[*index].to_owned())
+            .collect::<Vec<_>>();
+        let section_position = visible_sections
+            .iter()
+            .position(|index| *index == selected)
+            .unwrap_or(0);
+        let nav_refs = visible_sections
+            .iter()
+            .map(|index| sections[*index])
+            .collect::<Vec<_>>();
+        tui.pin_navigation(&nav_refs, section_position);
         let details = section_details(&yaml, selected, target.as_deref(), &infos);
         let collection = matches!(selected, 2 | 4 | 5 | 7 | 9);
         let mut rows = details.clone();
         if collection {
-            rows.push("＋ Add entry".into());
+            rows.push(if selected == 4 {
+                "＋ Add marketplace".into()
+            } else if selected == 7 {
+                "＋ Add project path".into()
+            } else {
+                "＋ Add entry".into()
+            });
         }
         if rows.is_empty() {
             rows.push("No entries".into());
         }
         right_cursor = right_cursor.min(rows.len() - 1);
+        if page == 1 {
+            if right_cursor != last_market_cursor {
+                profile_cursor = 0;
+                artefact_cursor = 0;
+                last_market_cursor = right_cursor;
+            }
+            let info = infos.get(right_cursor);
+            profile_cursor =
+                profile_cursor.min(info.map_or(0, |item| item.profiles.len()).saturating_sub(1));
+            artefact_cursor = artefact_cursor.min(
+                info.map_or(0, |item| item.plugins.len() + item.skills.len())
+                    .saturating_sub(1),
+            );
+        }
+        let summary_status = if !notice.is_empty() {
+            notice.clone()
+        } else {
+            let count = match page {
+                1 => get(&yaml, "marketplaces")
+                    .and_then(Value::as_sequence)
+                    .map_or(0, Vec::len),
+                2 => get(&yaml, "project")
+                    .and_then(|project| get(project, "paths"))
+                    .and_then(Value::as_sequence)
+                    .map_or(0, Vec::len),
+                3 => match selected {
+                    5 => get(&yaml, "plugins")
+                        .and_then(Value::as_sequence)
+                        .map_or(0, Vec::len),
+                    8 => profile_options(&infos).len(),
+                    _ => skill_locations(&yaml).len(),
+                },
+                _ => 0,
+            };
+            match page {
+                1 => format!("{count} marketplaces · Unsaved"),
+                2 => format!("{count} project paths · Unsaved"),
+                3 => format!("{count} entries · Unsaved"),
+                _ => "Unsaved".into(),
+            }
+        };
         tui.draw(|frame| {
+            let page_label = format!("{} / 4  ·  {}", page + 1, page_name(page));
+            let question = match page {
+                0 => "Choose a section to review or edit",
+                1 => "Which marketplaces should this project use?",
+                2 => "Which project paths belong to this target?",
+                _ => "Where should plugins, profiles, and skills be active?",
+            };
             let body = tui::shell(
                 frame,
                 "CONFIG",
-                "PROJECT CONFIGURATION",
-                "Choose a section to review or edit",
-                if focus_right && collection {
-                    "↑↓ Entry  ·  Enter Open  ·  a Add  ·  x Remove  ·  ← Back  ·  f Finish"
+                &page_label,
+                question,
+                if page == 1 && market_focus == 0 {
+                    "Tab Pane  ·  ↑↓ Browse  ·  Enter / e Edit  ·  a Add  ·  x Remove  ·  g AgentCtl  ·  p Plugins  ·  ←/→ Page"
+                } else if page == 1 {
+                    "Tab Pane  ·  ↑↓ Scroll  ·  ←/→ Page  ·  f Finish"
+                } else if page == 2 {
+                    "↑↓ Path  ·  Enter Edit  ·  a Add  ·  x Remove  ·  ←/→ Page  ·  f Finish"
+                } else if page == 3 && !focus_right {
+                    "↑↓ / Tab Switch tab  ·  Enter Details  ·  ←/→ Page  ·  f Finish"
+                } else if focus_right && collection {
+                    "↑↓ Entry  ·  Enter Open  ·  a Add  ·  x Remove  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
                 } else if focus_right {
-                    "↑↓ Field  ·  Space Toggle  ·  Enter Edit  ·  ← Back  ·  f Finish"
+                    "↑↓ Field  ·  Space Toggle  ·  Enter Edit  ·  ← Back  ·  Alt+←/→ Page  ·  f Finish"
                 } else {
-                    "↑↓ Section  ·  Enter / → Details  ·  f Finish  ·  Esc Cancel"
+                    "↑↓ Section  ·  Enter Details  ·  ←/→ Page  ·  f Finish  ·  Esc Cancel"
                 },
                 get(&yaml, "id").map(string).unwrap_or_default().as_str(),
-                if notice.is_empty() {
-                    "Unsaved"
-                } else {
-                    &notice
-                },
+                &summary_status,
             );
             let [left, right] = tui::columns(body);
-            tui::list_focus(
-                frame,
-                left,
-                "SECTIONS",
-                &sections.map(str::to_owned),
-                selected,
-                tui::TEAL,
-                !focus_right,
-            );
-            tui::list_focus(
-                frame,
-                right,
-                &sections[selected].to_uppercase(),
-                &rows,
-                right_cursor,
-                tui::PURPLE,
-                focus_right,
-            );
+            match page {
+                1 => render_marketplace(
+                    frame,
+                    left,
+                    right,
+                    &yaml,
+                    &infos,
+                    right_cursor,
+                    market_focus,
+                    profile_cursor,
+                    artefact_cursor,
+                ),
+                2 => {
+                    let paths = rows.clone();
+                    let active = right_cursor.min(paths.len().saturating_sub(1));
+                    let detail = paths.get(active).cloned().unwrap_or_else(|| "No project paths configured".into());
+                    tui::config_list(
+                        frame,
+                        left,
+                        "PROJECT PATHS",
+                        &paths,
+                        active,
+                        !focus_right,
+                        if focus_right { crate::ui::theme::INSPECTOR_ACCENT } else { tui::TEAL },
+                    );
+                    tui::config_text(frame, right, "PATH DETAILS", &[detail], crate::ui::theme::INSPECTOR_ACCENT);
+                }
+                3 => {
+                    let top = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Length(3), Constraint::Min(1)])
+                        .split(body);
+                    let tab_spans = ACTIVATION.iter().enumerate().flat_map(|(i, index)| {
+                        let label = format!("  {}  {}  ", i + 1, sections[*index].to_uppercase());
+                        let style = if *index == selected {
+                            ratatui::style::Style::default().fg(tui::LIME).bg(crate::ui::theme::SELECTED).add_modifier(ratatui::style::Modifier::BOLD)
+                        } else {
+                            ratatui::style::Style::default().fg(tui::DIM)
+                        };
+                        [ratatui::text::Span::styled(label, style), ratatui::text::Span::raw("  ")]
+                    }).collect::<Vec<_>>();
+                    frame.render_widget(ratatui::widgets::Paragraph::new(ratatui::text::Line::from(tab_spans)), top[0]);
+                    let [tab_left, tab_right] = tui::config_columns(top[1]);
+                    tui::config_list(frame, tab_left, "ACTIVATION AREA", &section_labels, section_position, !focus_right, if focus_right { crate::ui::theme::INSPECTOR_ACCENT } else { tui::TEAL });
+                    tui::config_list(frame, tab_right, &sections[selected].to_uppercase(), &rows, right_cursor, focus_right, if focus_right { tui::TEAL } else { crate::ui::theme::INSPECTOR_ACCENT });
+                }
+                _ => {
+                    tui::config_list(frame, left, "SECTIONS", &section_labels, section_position, !focus_right, if focus_right { crate::ui::theme::INSPECTOR_ACCENT } else { tui::TEAL });
+                    if selected == 0 {
+                        tui::config_information(frame, right, &[
+                            ("id", get(&yaml, "id").map(string).unwrap_or_default()),
+                            ("name", get(&yaml, "name").map(string).unwrap_or_default()),
+                            ("version", get(&yaml, "version").map(string).unwrap_or_default()),
+                        ], right_cursor, focus_right, if focus_right { tui::TEAL } else { crate::ui::theme::INSPECTOR_ACCENT });
+                    } else {
+                        tui::config_list(frame, right, &sections[selected].to_uppercase(), &rows, right_cursor, focus_right, if focus_right { tui::TEAL } else { crate::ui::theme::INSPECTOR_ACCENT });
+                    }
+                }
+            }
         })?;
-        match tui.key()?.code {
+        let key_event = tui.key()?;
+        if key_event.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key_event.code, KeyCode::Left | KeyCode::Right)
+        {
+            let current_page = page_for(selected);
+            let next_page = if key_event.code == KeyCode::Right {
+                (current_page + 1) % 4
+            } else {
+                (current_page + 3) % 4
+            };
+            selected = first_section(next_page);
+            focus_right = false;
+            right_cursor = 0;
+            continue;
+        }
+        if key_event.code == KeyCode::PageDown || key_event.code == KeyCode::PageUp {
+            let current_page = page_for(selected);
+            let next_page = if key_event.code == KeyCode::PageDown {
+                (current_page + 1) % 4
+            } else {
+                (current_page + 3) % 4
+            };
+            selected = first_section(next_page);
+            focus_right = false;
+            right_cursor = 0;
+            continue;
+        }
+        match key_event.code {
+            KeyCode::Tab if page == 1 => market_focus = (market_focus + 1) % 3,
+            KeyCode::BackTab if page == 1 => {
+                market_focus = (market_focus + 2) % 3;
+            }
+            KeyCode::Tab if page == 3 && !focus_right => {
+                selected = ACTIVATION[(section_position + 1) % ACTIVATION.len()];
+                right_cursor = 0;
+            }
+            KeyCode::BackTab if page == 3 && !focus_right => {
+                selected = ACTIVATION[(section_position + ACTIVATION.len() - 1) % ACTIVATION.len()];
+                right_cursor = 0;
+            }
+            KeyCode::Left if !focus_right => {
+                selected = first_section((page + 3) % 4);
+                right_cursor = 0;
+            }
+            KeyCode::Right if !focus_right => {
+                selected = first_section((page + 1) % 4);
+                right_cursor = 0;
+            }
             KeyCode::Up if focus_right => right_cursor = right_cursor.saturating_sub(1),
             KeyCode::Down if focus_right => right_cursor = (right_cursor + 1).min(rows.len() - 1),
+            KeyCode::Up if page == 1 && market_focus == 0 => {
+                right_cursor = right_cursor.saturating_sub(1)
+            }
+            KeyCode::Down if page == 1 && market_focus == 0 => {
+                right_cursor = (right_cursor + 1).min(rows.len() - 1)
+            }
+            KeyCode::Up if page == 1 && market_focus == 1 => {
+                profile_cursor = profile_cursor.saturating_sub(1)
+            }
+            KeyCode::Down if page == 1 && market_focus == 1 => {
+                let count = infos
+                    .get(right_cursor)
+                    .map_or(0, |info| info.profiles.len());
+                profile_cursor = (profile_cursor + 1).min(count.saturating_sub(1));
+            }
+            KeyCode::Up if page == 1 && market_focus == 2 => {
+                artefact_cursor = artefact_cursor.saturating_sub(1)
+            }
+            KeyCode::Down if page == 1 && market_focus == 2 => {
+                let count = infos
+                    .get(right_cursor)
+                    .map_or(0, |info| info.plugins.len() + info.skills.len());
+                artefact_cursor = (artefact_cursor + 1).min(count.saturating_sub(1));
+            }
+            KeyCode::Up if page == 2 => right_cursor = right_cursor.saturating_sub(1),
+            KeyCode::Down if page == 2 => right_cursor = (right_cursor + 1).min(rows.len() - 1),
             KeyCode::Up => {
-                selected = selected.saturating_sub(1);
+                selected = visible_sections[section_position.saturating_sub(1)];
                 right_cursor = 0;
             }
             KeyCode::Down => {
-                selected = (selected + 1).min(sections.len() - 1);
+                selected = visible_sections[(section_position + 1).min(visible_sections.len() - 1)];
                 right_cursor = 0;
             }
             KeyCode::Left | KeyCode::Esc if focus_right => focus_right = false,
             KeyCode::Esc => return Ok(None),
-            KeyCode::Char('a') if focus_right && collection => {
+            KeyCode::Char('a') if collection && (page != 1 || market_focus == 0) => {
+                if selected == 4 {
+                    if let Some(seq) =
+                        section_mut(&mut yaml, selected).and_then(Value::as_sequence_mut)
+                    {
+                        seq.push(template("marketplaces"));
+                        right_cursor = seq.len() - 1;
+                        if let Some(entry) = seq.get_mut(right_cursor) {
+                            edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
+                        }
+                    }
+                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    continue;
+                }
+                if selected == 7 {
+                    if let Some(seq) =
+                        section_mut(&mut yaml, selected).and_then(Value::as_sequence_mut)
+                    {
+                        seq.push(template("paths"));
+                        right_cursor = seq.len() - 1;
+                        if let Some(entry) = seq.get_mut(right_cursor) {
+                            edit_node(&mut tui, entry, "paths", root, target.as_deref(), 0)?;
+                        }
+                    }
+                    continue;
+                }
                 if selected == 9 {
                     right_cursor = skill_locations(&yaml).len();
                     edit_skill_entry(&mut tui, &mut yaml, right_cursor, root, target.as_deref())?;
@@ -1173,7 +2841,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     }
                 }
             }
-            KeyCode::Char('x') if focus_right && collection => {
+            KeyCode::Char('x') if collection && (page != 1 || market_focus == 0) => {
                 if selected == 9 {
                     let locations = skill_locations(&yaml);
                     if let Some((scope, index, _)) = locations.get(right_cursor) {
@@ -1193,6 +2861,15 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     if selected == 4 {
                         infos = refresh_marketplaces(&mut tui, root, &yaml, &[])?;
                     }
+                }
+            }
+            KeyCode::Char('e') if selected == 4 && market_focus == 0 => {
+                if let Some(entry) = section_mut(&mut yaml, selected)
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|items| items.get_mut(right_cursor))
+                {
+                    edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
+                    infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
                 }
             }
             KeyCode::Char('f') => {
@@ -1222,6 +2899,60 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                         checkout,
                         configure_profiles,
                     }));
+                }
+            }
+            KeyCode::Enter if page == 1 => {
+                if market_focus == 0 {
+                    if let Some(seq) =
+                        section_mut(&mut yaml, selected).and_then(Value::as_sequence_mut)
+                    {
+                        if right_cursor >= seq.len() {
+                            seq.push(template("marketplaces"));
+                            right_cursor = seq.len() - 1;
+                        }
+                        if let Some(entry) = seq.get_mut(right_cursor) {
+                            edit_node(&mut tui, entry, "marketplaces", root, target.as_deref(), 0)?;
+                        }
+                        infos = refresh_marketplaces(&mut tui, root, &yaml, &infos)?;
+                    }
+                }
+            }
+            KeyCode::Enter if page == 2 => {
+                if let Some(seq) = section_mut(&mut yaml, selected).and_then(Value::as_sequence_mut)
+                {
+                    if right_cursor >= seq.len() {
+                        seq.push(template("paths"));
+                        right_cursor = seq.len() - 1;
+                    }
+                    if let Some(entry) = seq.get_mut(right_cursor) {
+                        edit_node(&mut tui, entry, "paths", root, target.as_deref(), 0)?;
+                    }
+                }
+            }
+            KeyCode::Char('g') if page == 1 && market_focus == 0 => {
+                if let Some(entry) = section_mut(&mut yaml, selected)
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|items| items.get_mut(right_cursor))
+                {
+                    let value = get(entry, "agentctl")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(map) = entry.as_mapping_mut() {
+                        map.insert(key("agentctl"), Value::Bool(!value));
+                    }
+                }
+            }
+            KeyCode::Char('p') if page == 1 && market_focus == 0 => {
+                if let Some(entry) = section_mut(&mut yaml, selected)
+                    .and_then(Value::as_sequence_mut)
+                    .and_then(|items| items.get_mut(right_cursor))
+                {
+                    let value = get(entry, "plugins")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(map) = entry.as_mapping_mut() {
+                        map.insert(key("plugins"), Value::Bool(!value));
+                    }
                 }
             }
             KeyCode::Enter | KeyCode::Right if !focus_right => {

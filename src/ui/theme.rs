@@ -11,26 +11,63 @@ pub const TEXT: Color = Color::Rgb(226, 241, 244);
 pub const MUTED: Color = Color::Rgb(124, 158, 168);
 pub const SELECTED: Color = Color::Rgb(20, 58, 69);
 pub const ERROR: Color = Color::Rgb(238, 116, 121);
+pub const VIOLET: Color = Color::Rgb(139, 92, 246);
+pub const INSPECTOR_ACCENT: Color = VIOLET;
+pub const CONFIG_MUTED: Color = Color::Rgb(150, 180, 188);
+pub const STATUS_YELLOW: Color = Color::Rgb(234, 179, 8);
 
 pub fn panel(title: &str, focused: bool) -> Block<'static> {
     panel_with_background(title, focused, PANEL)
 }
 
 pub fn panel_with_background(title: &str, focused: bool, background: Color) -> Block<'static> {
+    panel_with_accent(
+        title,
+        focused,
+        background,
+        if focused { FOCUSED_BORDER } else { BORDER },
+    )
+}
+
+pub fn panel_with_accent(
+    title: &str,
+    _focused: bool,
+    background: Color,
+    accent: Color,
+) -> Block<'static> {
     Block::default()
         .title(title.to_owned())
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if focused { FOCUSED_BORDER } else { BORDER }))
+        .border_style(Style::default().fg(accent))
         .padding(Padding::new(2, 2, 1, 1))
         .style(Style::default().bg(background).fg(TEXT))
+}
+
+pub fn inspector(title: &str) -> Block<'static> {
+    Block::default()
+        .title(title.to_owned())
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(INSPECTOR_ACCENT))
+        .padding(Padding::new(2, 2, 1, 1))
+        .style(Style::default().bg(PANEL).fg(TEXT))
+}
+
+pub fn config_panel(accent: Color) -> Block<'static> {
+    Block::default()
+        .borders(Borders::LEFT)
+        .border_type(BorderType::Thick)
+        .border_style(Style::default().fg(accent))
+        .padding(Padding::new(2, 2, 1, 1))
+        .style(Style::default().bg(PANEL).fg(TEXT))
 }
 
 pub fn badge(label: impl Into<String>) -> Span<'static> {
     Span::styled(
         format!(" {} ", label.into()),
         Style::default()
-            .fg(LIME)
+            .fg(VIOLET)
             .bg(SELECTED)
             .add_modifier(Modifier::BOLD),
     )
@@ -41,6 +78,21 @@ pub fn key_badge(label: impl Into<String>) -> Span<'static> {
         format!(" {} ", label.into()),
         Style::default()
             .fg(TEXT)
+            .bg(SELECTED)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+pub fn state_badge(enabled: bool) -> Span<'static> {
+    let (label, foreground) = if enabled {
+        (" ✓ Enabled ", LIME)
+    } else {
+        (" · Disabled ", MUTED)
+    };
+    Span::styled(
+        label,
+        Style::default()
+            .fg(foreground)
             .bg(SELECTED)
             .add_modifier(Modifier::BOLD),
     )

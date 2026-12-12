@@ -4,20 +4,17 @@
 
 ## Purpose
 
-`agentctl config [PROJECT_CONFIG_DIR] [--target DIR]` is the interactive editor for a private project. It opens a full-screen, fixed two-column terminal interface. The left pane retains the ten-section navigation; the right pane contains the selected section's fields, collection, or inspector and may split into smaller panes while editing. Complex collection entries may open a second page. Only the pane receiving keys shows a selection highlight.
+`agentctl config [PROJECT_CONFIG_DIR] [--target DIR]` is the interactive editor for a private project. It opens a full-screen interface with three tabs: **Project Settings**, **Marketplaces**, and **Project Paths**. Left/right arrows and Tab/Shift+Tab change the active tab. The first implementation stage establishes the shared header, footer, and tab frame; all three views show a small placeholder until their contents are rebuilt in later steps.
 
 ## Configuration sections
 
-1. **Information:** project ID, name, and project version (default `0.1.0`).
-2. **Agents:** Codex (`codex`) and Claude Code (`claude-code`), at least one active.
-3. **Environment variables:** add, edit, and remove key/value entries.
-4. **Specification:** Arc42 and ADR switches (both on by default) and private-directory paths (`docs/arc42`, `docs/adrs`); a spec-driven development switch (on by default) and framework choice (`openspec` or `speckit`). The public manifest stores these as three entries under top-level `specification`; the runtime derives the framework directory.
-5. **Marketplaces:** add, edit, and remove type, source, ref, sparse, artifact kinds (`agents`, `plugins`, `mcp`, `skills`; all selected by default), and AgentCtl settings/profile capability. The editor displays a discovered name and catalog state. Marketplace list position is a temporary UI identifier; the persisted plugin selector uses the native Marketplace name.
-6. **Plugins:** select a discovered Marketplace and its plugin ID; show the plugin name; optionally set a version constraint. The stored `plugins[].id` remains `plugin@native-marketplace` for compatibility.
-7. **Repository:** type, source, optional ref, and a machine-local target directory. The target is not stored in portable `project.yaml`.
-8. **Project paths:** select directories under the checked-out target only, store safe relative paths.
-9. **Profiles:** group discovered profiles by Marketplace, show category/name without editing, and select global or individual path scopes. Forced profiles remain read-only. Hook selection follows the scope table.
-10. **Skills:** type, source, optional Git ref, skill name discovered from `SKILL.md`, and global or path scope. Scope is represented by placement in `project.skills` or `project.paths[].skills`.
+1. **Project Settings:** Information (ID, name, version), Agents, Environment variables, Specification, and Repository (including the machine-local target directory).
+2. **Marketplaces:** add, edit, and remove marketplace definitions. Later UI steps will surface indexed profiles and artefacts here.
+3. **Project Paths:** configure safe relative paths under the prepared target checkout.
+
+Plugin, profile, and skill activation remain part of the project configuration contract and will be placed within these three tabs as their contents are rebuilt. Marketplace list position is a temporary UI identifier; the persisted plugin selector uses the native Marketplace name. The stored `plugins[].id` remains `plugin@native-marketplace`; profile scopes are global or path-specific, and skill scopes are represented by placement in `project.skills` or `project.paths[].skills`.
+
+Project Settings sub-sections are Information (ID, name, version), Agents (Codex and Claude Code, with at least one active), Environment variables (key/value entries), Specification (Arc42 and ADR toggles/paths, spec-driven toggle and framework), and Repository (type, source, optional ref, and local target directory). The target is not stored in portable `project.yaml`.
 
 When no `project.yaml` exists, config SHALL initialize these values from defaults and create the private project structure before saving. Existing configurations SHALL load their current values. Fixed `kind` and `apiVersion` are framework values rather than editable project choices.
 
@@ -29,9 +26,9 @@ After repository type/source/ref or target changes, config SHALL offer to prepar
 
 ## Visual and interaction contract
 
-Use the **Deep Petrol & Electric Lime** palette in `src/ui/theme.rs`: canvas `#07191F`, panel `#0C252D`, inactive border `#1D4D58`, focused border `#2DA8B3`, lime `#A3E635`, primary text `#E2F1F4`, secondary text `#7C9EA8`, selected row `#143A45`. All colors SHALL be `Color::Rgb`.
+Use the **Deep Petrol & Electric Lime** palette in `src/ui/theme.rs`: canvas `#07191F`, panel `#0C252D`, brighter header/footer chrome `#12323C`, inactive border `#1D4D58`, focused border `#2DA8B3`, lime `#A3E635`, violet inspector accent `#8B5CF6`, primary text `#E2F1F4`, secondary text `#7C9EA8`, selected row `#143A45`, and warm status yellow `#EAB308`. All colors SHALL be `Color::Rgb`.
 
-The three-row header SHALL show a lime `>_` prompt, separator, bold `agentctl`, command badge, current step/status, and the current question. Containers SHALL use rounded borders and `Padding::new(2, 2, 1, 1)`. The fixed split panes SHALL have distinct backgrounds. Active rows use a lime `▸` or `▌` and bold text. Enabled checkboxes use lime `[✓]`; inactive choices use muted `[ ]`. Do not add explanatory notes inside the interface.
+The CONFIG header SHALL have the brighter chrome background and vertical padding. Its first row shows a green `>_`, separator, bold white `agentctl`, and a rounded `config` badge at the far right. A lime horizontal rule sits beneath this brand row; do not show a separate current-step text line in the header. Leave a small gap between the rule and tab navigation. The footer SHALL have the brighter chrome background, a lime top rule, inset keyboard hints, then a blank row before the workspace/status row. The workspace name and config directory are separated by a centered dot; a warm-yellow view status is right-aligned. The three content tabs are initially empty except for a short placeholder identifying the active view. Build later content without assuming a fixed split-pane layout.
 
 Running commands SHALL show completed/current/pending steps at left and recent activity plus an electric-lime `Gauge` at right. The footer SHALL show context-dependent key badges at left and concise workspace/status information at right. Left/Back SHALL be shown wherever available. The UI closes before plain terminal output. There is no responsive one-column mode; a wide terminal is expected.
 
@@ -39,8 +36,8 @@ Running commands SHALL show completed/current/pending steps at left and recent a
 
 ### New project
 
-- **WHEN** config starts in a directory with no manifest
-- **THEN** it shows all ten sections with defaults and saves a valid new manifest after confirmation
+- **WHEN** config starts
+- **THEN** it shows the three tabs, and changing tabs updates the placeholder for the selected view
 
 ### Marketplace changed
 
@@ -52,7 +49,7 @@ Running commands SHALL show completed/current/pending steps at left and recent a
 - **WHEN** a repository source and target are selected
 - **THEN** config offers checkout preparation and later path selections use the local checkout
 
-### Focus movement
+### Tab navigation
 
-- **WHEN** Enter or Right is pressed on a section in the left pane
-- **THEN** focus moves to its right pane; the left highlight disappears and only the active right row is highlighted
+- **WHEN** Left/Right, Tab, or Shift+Tab is pressed
+- **THEN** the selected tab changes and its placeholder is displayed
