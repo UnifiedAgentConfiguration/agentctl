@@ -4,7 +4,7 @@
 
 ## Purpose
 
-An explicitly opted-in Marketplace may publish conformance profiles containing technology conventions, agent settings, and hook-based policy checks. A central team or a project team can maintain the Marketplace. The project lead chooses optional profiles in `agentctl config`; the private project records those choices for every developer.
+An explicitly opted-in Marketplace may publish conformance profiles containing technology conventions, agent settings, and hook-based policy checks. A central team or a project team can maintain the Marketplace. The project lead chooses optional profiles and hook selections in `agentctl config`; the private project records those choices for every developer.
 
 ## Requirements
 
@@ -24,7 +24,7 @@ A profile SHALL declare a matching `id`, a nonempty `name`, and `activation: for
 
 ### Requirement: Persist the project lead's choices
 
-Interactive config SHALL offer optional profiles at each eligible scope and each of their hook IDs. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.uac/v1.0.0`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Apply SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until config records its ID. Forced profile hooks SHALL be applied on apply.
+Interactive config SHALL offer optional profiles at the repository-wide `global` scope and each configured project path, and SHALL allow hook selection where supported. It SHALL write `.agentctl/selections.yaml` in the private project, using `apiVersion: agentctl.uac/v1.0.0`. The file SHALL record Marketplace source, profile ID, scope, and approved hook IDs. Apply SHALL read this file without asking for selections. A new optional hook SHALL remain inactive until config records its ID. Forced profile hooks SHALL be applied on apply. Selections made globally SHALL be inherited by project paths.
 
 ### Requirement: Compose instructions and assets
 
@@ -38,7 +38,7 @@ Policy hook commands SHALL run through AgentCtl's hook wrapper and return their 
 
 ### Requirement: Bootstrap through apply
 
-`agentctl apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` SHALL initialize a new local workspace from a checked-out private project and a checkout, without offering optional profile choices. An interactive apply from an unregistered private project MAY browse for the target. Existing managed workspaces SHALL continue to support `agentctl apply` with no arguments.
+`agentctl apply PROJECT_CONFIG_DIR --target PROJECT_REPOSITORY_DIR` SHALL initialize a new local workspace from a private project and a checkout, without offering optional profile choices. An interactive apply from an unregistered private project MAY browse for the target. Existing managed workspaces SHALL continue to support `agentctl apply` with no arguments.
 
 ### Requirement: Terminal selection
 

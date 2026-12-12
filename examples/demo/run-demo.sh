@@ -9,7 +9,7 @@ cp -R "$script_dir/code-repo" "$demo_root/code-repo"
 mkdir -p "$demo_root/home"
 git -C "$demo_root/code-repo" init -q
 git -C "$demo_root/code-repo" remote add origin https://github.com/UnifiedAgentConfiguration/project-dummy.git
-AGENTCTL_USER_HOME="$demo_root/home" "$repo_root/target/debug/agentctl" update "$demo_root/config-repo" --target "$demo_root/code-repo"
+AGENTCTL_USER_HOME="$demo_root/home" "$repo_root/target/debug/agentctl" apply "$demo_root/config-repo" --target "$demo_root/code-repo"
 (cd "$demo_root/code-repo" && AGENTCTL_USER_HOME="$demo_root/home" "$repo_root/target/debug/agentctl" doctor)
 printf '\nDemo workspace: %s\n' "$demo_root"
 printf 'Config repository: %s\n' "$demo_root/config-repo"

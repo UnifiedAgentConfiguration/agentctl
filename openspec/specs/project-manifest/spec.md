@@ -40,6 +40,15 @@ Enabled Arc42 and ADR directories SHALL be linked to each configured checkout pr
 - **WHEN** a remote marketplace declares `source: https://host/owner/repo.git` and `ref: main`
 - **THEN** AgentCtl passes that source and ref to the applicable native agent marketplace command
 
+### Requirement: Omit unset optional source values
+
+Config SHALL omit unset optional fields such as `ref` and `sparse` when serializing `project.yaml`. It SHALL NOT write YAML `null` values for these optional fields. This applies consistently to repository, Marketplace, and standalone skill declarations.
+
+#### Scenario: Save a local repository without a ref
+
+- **WHEN** a local repository has no ref value
+- **THEN** the serialized repository contains its `type` and `source` but no `ref` key
+
 ### Requirement: Validate scopes, variables, and plugin references
 
 Each Marketplace MAY set `agentctl: true` to opt in to profile metadata. `artefacts` SHALL be a list of one-key boolean objects for `agents`, `plugins`, `mcp`, and `skills`. Omitted kinds default to enabled. The `plugins` kind gates native plugin marketplace registration. The legacy `plugins: false` flag remains readable. Artifact kinds other than plugins classify available catalog material.

@@ -54,7 +54,7 @@ A human-readable configuration error SHALL begin with `Project configuration err
 
 ### Requirement: Apply an existing workspace
 
-`apply` SHALL use the registered checkout and private project configuration to reconcile managed instructions, standalone skills, specification links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL not prompt for a checkout or clone one. It SHALL run diagnostics after applying changes and report remaining failures. `apply --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
+`apply` SHALL use the registered checkout and private project configuration when a workspace is already bound. For an unbound project, an explicit `--target` or interactive directory browser SHALL select the checkout; an empty target MAY be cloned from the configured repository as specified by [Workspace apply](../workspace-apply/spec.md). Apply SHALL reconcile managed instructions, standalone skills, specification links, local Git exclusions, Marketplace registrations, and project-wide plugins. It SHALL run diagnostics after applying changes and report remaining failures. `apply --dry-run` SHALL preview checkout changes without mutating the workspace. It SHALL preserve the existing ownership checks: modified managed files and unowned destinations SHALL not be overwritten automatically.
 
 #### Scenario: An instruction copy is missing
 
