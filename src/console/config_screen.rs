@@ -1082,23 +1082,23 @@ fn skill_list_mut_ref(yaml: &Value, path_index: Option<usize>) -> Option<&Vec<Va
     get(node, "skills")?.as_sequence()
 }
 
-fn scoped_profiles(yaml: &Value, profiles: &[ProfileOption], scope: Option<usize>) -> Vec<String> {
+fn scoped_profiles(
+    yaml: &Value,
+    profiles: &[ProfileOption],
+    scope: Option<usize>,
+) -> Vec<(bool, bool, String, String)> {
     profiles
         .iter()
         .map(|profile| {
             let scopes = profile_scopes(yaml, &profile.id);
             let global = profile.forced || scopes.contains(&0);
             let active_here = scope.map_or(global, |index| global || scopes.contains(&(index + 1)));
-            let status = if scope.is_some() && global {
-                "GLOBAL · locked"
-            } else if active_here {
-                "[✓]"
-            } else {
-                "[ ]"
-            };
-            format!(
-                "{}  ·  {} / {}  {status}",
-                profile.market, profile.category, profile.name
+            let locked = profile.forced || (scope.is_some() && global);
+            (
+                active_here,
+                locked,
+                profile.market.clone(),
+                format!("{} / {}", profile.category, profile.name),
             )
         })
         .collect()
@@ -1109,7 +1109,7 @@ fn scoped_hook_rows(
     profile: Option<&ProfileOption>,
     scope: Option<usize>,
     hook_states: &BTreeMap<(String, String), BTreeSet<String>>,
-) -> (Vec<String>, bool, String) {
+) -> (Vec<(bool, bool, String, String)>, bool, String) {
     let Some(profile) = profile else {
         return (Vec::new(), true, ".".into());
     };
@@ -1131,13 +1131,11 @@ fn scoped_hook_rows(
         .iter()
         .filter(|(id, _)| scope.is_none() || !id.starts_with("git:"))
         .map(|(id, event)| {
-            format!(
-                "{}  {event}  ({id})",
-                if profile.forced || enabled.contains(id) {
-                    "[✓]"
-                } else {
-                    "[ ]"
-                }
+            (
+                profile.forced || enabled.contains(id),
+                locked,
+                event.clone(),
+                id.clone(),
             )
         })
         .collect();
@@ -1256,10 +1254,11 @@ fn render_project_paths(
         .split(right);
     if field_cursor == 1 {
         let profile_rows = scoped_profiles(yaml, profiles, path_scope);
-        tui::config_list(
+        tui::config_activation_table(
             frame,
             rows[0],
-            "PROFILES  ·  MARKETPLACE / CATEGORY",
+            &format!("PROFILES  ·  {}", profile_rows.len()),
+            ["ACTIVATION", "MARKETPLACE", "CATEGORY / NAME"],
             &profile_rows,
             profile_cursor.min(profile_rows.len().saturating_sub(1)),
             focus == 2 && matches!(inspector, InspectorState::View),
@@ -1270,18 +1269,19 @@ fn render_project_paths(
             },
         );
         let selected = profiles.get(profile_cursor);
-        let (hook_rows, locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
+        let (hook_rows, _locked, _) = scoped_hook_rows(yaml, selected, path_scope, hook_states);
         let hook_title = selected
             .map(|profile| format!("HOOKS  ·  {}", profile.name))
             .unwrap_or_else(|| "PROFILE HOOKS".into());
-        tui::config_list(
+        tui::config_activation_table(
             frame,
             rows[2],
             &hook_title,
+            ["ACTIVATION", "EVENT / HOOK", "HOOK ID / NAME"],
             &hook_rows,
             hook_cursor.min(hook_rows.len().saturating_sub(1)),
-            focus == 3 && !locked && matches!(inspector, InspectorState::View),
-            if focus == 3 && !locked {
+            focus == 3 && matches!(inspector, InspectorState::View),
+            if focus == 3 {
                 tui::TEAL
             } else {
                 crate::ui::theme::INSPECTOR_ACCENT
@@ -1687,14 +1687,26 @@ fn marketplace_properties(entry: &Value) -> Vec<String> {
     ]
 }
 
-fn marketplace_artifact_rows(info: Option<&MarketplaceInfo>) -> Vec<String> {
+fn marketplace_artifact_rows(
+    info: Option<&MarketplaceInfo>,
+    marketplace: &str,
+) -> Vec<(String, String, String)> {
     let Some(info) = info else { return Vec::new() };
+    let marketplace_id = info
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(marketplace);
     let mut rows = info
         .plugins
         .iter()
-        .map(|(id, name)| format!("PLUGIN  {name}  ({id})"))
+        .map(|(id, _name)| ("Plugin".to_owned(), marketplace_id.to_owned(), id.clone()))
         .collect::<Vec<_>>();
-    rows.extend(info.skills.iter().map(|name| format!("SKILL   {name}")));
+    rows.extend(
+        info.skills
+            .iter()
+            .map(|name| ("Skill".to_owned(), marketplace_id.to_owned(), name.clone())),
+    );
     rows
 }
 
@@ -1786,6 +1798,16 @@ fn render_marketplace_config(
     let properties = selected_entry
         .map(marketplace_properties)
         .unwrap_or_default();
+    let profile_count = infos.get(selected).map_or(0, |info| info.profiles.len());
+    let artifact_count = infos
+        .get(selected)
+        .map_or(0, |info| info.plugins.len() + info.skills.len());
+    let mut property_rows = properties.clone();
+    if selected_entry.is_some() {
+        property_rows.push(String::new());
+        property_rows.push(format!("Browse Profiles  ·  {profile_count}"));
+        property_rows.push(format!("Browse Artefacts  ·  {artifact_count}"));
+    }
     let title = selected_entry
         .map(|entry| {
             let (_, source, _) = marketplace_parts(entry);
@@ -1806,8 +1828,8 @@ fn render_marketplace_config(
         frame,
         right_rows[0],
         &title,
-        &properties,
-        property_cursor.min(properties.len().saturating_sub(1)),
+        &property_rows,
+        property_cursor.min(property_rows.len().saturating_sub(1)),
         focus == 1 && matches!(inspector, InspectorState::View),
         if focus == 1 {
             tui::TEAL
@@ -1922,19 +1944,26 @@ fn render_marketplace_config(
         .into_iter()
         .flat_map(|info| info.profiles.iter())
         .map(|(_, name, category, forced)| {
-            format!(
-                "{}  ·  {}  ·  {}",
-                name,
-                category,
-                if *forced { "required" } else { "optional" }
+            (
+                name.clone(),
+                category.clone(),
+                if *forced {
+                    "Required".to_owned()
+                } else {
+                    "Optional".to_owned()
+                },
             )
         })
         .collect::<Vec<_>>();
-    let artifacts = marketplace_artifact_rows(selected_info);
-    tui::config_list(
+    let marketplace_source = selected_entry
+        .map(|marketplace| marketplace_parts(marketplace).1)
+        .unwrap_or_default();
+    let artifacts = marketplace_artifact_rows(selected_info, &marketplace_source);
+    tui::config_table(
         frame,
         lower[0],
         &format!("PROFILES  ·  {}", profiles.len()),
+        ["PROFILE", "CATEGORY", "ACTIVATION"],
         &profiles,
         profile_cursor.min(profiles.len().saturating_sub(1)),
         focus == 2,
@@ -1944,10 +1973,11 @@ fn render_marketplace_config(
             crate::ui::theme::INSPECTOR_ACCENT
         },
     );
-    tui::config_list(
+    tui::config_table(
         frame,
         lower[2],
         &format!("ARTEFACTS  ·  {}", artifacts.len()),
+        ["TYPE", "MARKETPLACE / SOURCE", "ARTEFACT ID / NAME"],
         &artifacts,
         artifact_cursor.min(artifacts.len().saturating_sub(1)),
         focus == 3,
@@ -2824,7 +2854,9 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             }
             InspectorState::View if active_tab == 1 => match market_focus {
                 0 => "↑↓ Marketplace  ·  Enter Details  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
-                _ => "↑↓ Property  ·  Enter Edit  ·  Esc Back  ·  a Add  ·  x Remove",
+                1 => "↑↓ Property  ·  Enter Edit / Browse  ·  Esc Back  ·  a Add  ·  x Remove",
+                2 => "↑↓ Profiles  ·  Esc Back to Properties",
+                _ => "↑↓ Artefacts  ·  Esc Back to Properties",
             },
             InspectorState::View if active_tab == 2 => match path_focus {
                 0 => "↑↓ Scope  ·  Enter Select  ·  a Add  ·  x Remove  ·  Esc Save / Exit",
@@ -2832,7 +2864,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 2 if path_field_cursor == 1 => {
                     "↑↓ Profile  ·  Space Toggle  ·  Enter Hooks  ·  Esc Back"
                 }
-                3 if path_field_cursor == 1 => "↑↓ Hook  ·  Space Toggle  ·  Esc Back",
+                3 if path_field_cursor == 1 => "↑↓ Hook  ·  Space Toggle if editable  ·  Esc Back",
                 2 => "↑↓ Skill  ·  Enter Details  ·  a Add  ·  x Remove  ·  Esc Back",
                 _ => "↑↓ Skill field  ·  Enter Edit  ·  Esc Back",
             },
@@ -3658,9 +3690,11 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
             market_selected = market_selected.min(market_count.saturating_sub(1));
             match key_event.code {
                 KeyCode::Esc => {
-                    if market_focus > 0 {
-                        market_focus = 0;
-                    }
+                    market_focus = match market_focus {
+                        2 | 3 => 1,
+                        1 => 0,
+                        _ => 0,
+                    };
                 }
                 KeyCode::Up if market_focus == 0 => {
                     market_selected = market_selected.saturating_sub(1);
@@ -3673,12 +3707,41 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     market_artifact_cursor = 0;
                 }
                 KeyCode::Up if market_focus == 1 => {
-                    market_property_cursor = market_property_cursor.saturating_sub(1)
+                    market_property_cursor = match market_property_cursor {
+                        9 => 8,
+                        8 => 6,
+                        cursor => cursor.saturating_sub(1),
+                    }
                 }
                 KeyCode::Down if market_focus == 1 => {
-                    market_property_cursor = (market_property_cursor + 1).min(6)
+                    market_property_cursor = match market_property_cursor {
+                        6 => 8,
+                        8 => 9,
+                        9 => 9,
+                        cursor => (cursor + 1).min(6),
+                    }
                 }
-                KeyCode::Char('a') => {
+                KeyCode::Up if market_focus == 2 => {
+                    market_profile_cursor = market_profile_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if market_focus == 2 => {
+                    let count = infos
+                        .get(market_selected)
+                        .map_or(0, |info| info.profiles.len());
+                    market_profile_cursor =
+                        (market_profile_cursor + 1).min(count.saturating_sub(1));
+                }
+                KeyCode::Up if market_focus == 3 => {
+                    market_artifact_cursor = market_artifact_cursor.saturating_sub(1)
+                }
+                KeyCode::Down if market_focus == 3 => {
+                    let count = infos
+                        .get(market_selected)
+                        .map_or(0, |info| info.plugins.len() + info.skills.len());
+                    market_artifact_cursor =
+                        (market_artifact_cursor + 1).min(count.saturating_sub(1));
+                }
+                KeyCode::Char('a') if market_focus < 2 => {
                     if let Some(entries) =
                         get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
                     {
@@ -3695,7 +3758,7 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                     });
                     continue;
                 }
-                KeyCode::Char('x') if market_count > 0 => {
+                KeyCode::Char('x') if market_focus < 2 && market_count > 0 => {
                     if let Some(entries) =
                         get_mut(&mut yaml, "marketplaces").and_then(Value::as_sequence_mut)
                     {
@@ -3711,6 +3774,16 @@ pub fn run(root: &Path, initial_target: Option<PathBuf>) -> Result<Option<Config
                 KeyCode::Enter if market_focus == 0 && market_count > 0 => {
                     market_focus = 1;
                     market_property_cursor = 0;
+                }
+                KeyCode::Enter
+                    if market_focus == 1 && market_count > 0 && market_property_cursor == 8 =>
+                {
+                    market_focus = 2;
+                }
+                KeyCode::Enter
+                    if market_focus == 1 && market_count > 0 && market_property_cursor == 9 =>
+                {
+                    market_focus = 3;
                 }
                 KeyCode::Enter if market_focus == 1 && market_count > 0 => {
                     let entry = get(&yaml, "marketplaces")

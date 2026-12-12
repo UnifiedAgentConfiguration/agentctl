@@ -11,7 +11,8 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap,
+    Block, BorderType, Borders, Cell, Clear, Gauge, List, ListItem, ListState, Paragraph, Row,
+    Table, TableState, Wrap,
 };
 use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal};
@@ -1159,6 +1160,140 @@ pub fn config_list(
         content,
         &mut state,
     );
+}
+
+pub fn config_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: [&str; 3],
+    rows: &[(String, String, String)],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+) {
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .split(inner)
+        .as_ref()
+        .try_into()
+        .expect("two regions");
+    config_heading(frame, heading, title);
+
+    let rows = rows
+        .iter()
+        .map(|(name, category, activation)| {
+            Row::new([
+                Cell::from(name.as_str()),
+                Cell::from(category.as_str()),
+                Cell::from(activation.as_str()),
+            ])
+            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
+        })
+        .collect::<Vec<_>>();
+    let header = Row::new(headers)
+        .style(
+            Style::default()
+                .fg(theme::TEXT)
+                .bg(PANEL)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Percentage(20),
+            Constraint::Percentage(36),
+            Constraint::Min(12),
+        ],
+    )
+    .header(header)
+    .column_spacing(2)
+    .highlight_symbol("▸ ")
+    .row_highlight_style(
+        Style::default()
+            .fg(LIME)
+            .bg(FOCUS)
+            .add_modifier(Modifier::BOLD),
+    )
+    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let mut state = TableState::default().with_selected(focused.then_some(selected));
+    frame.render_stateful_widget(table, content, &mut state);
+}
+
+pub fn config_activation_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    headers: [&str; 3],
+    rows: &[(bool, bool, String, String)],
+    selected: usize,
+    focused: bool,
+    accent: Color,
+) {
+    let block = theme::config_panel(accent);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [heading, content] = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .split(inner)
+        .as_ref()
+        .try_into()
+        .expect("two regions");
+    config_heading(frame, heading, title);
+
+    let rows = rows
+        .iter()
+        .map(|(active, locked, second, third)| {
+            let status = if *active { "[✓]" } else { "[ ]" };
+            let status_color = if *active && *locked {
+                theme::ERROR
+            } else if *active {
+                LIME
+            } else {
+                theme::CONFIG_MUTED
+            };
+            Row::new([
+                Cell::from(status).style(Style::default().fg(status_color).bg(PANEL)),
+                Cell::from(second.as_str()),
+                Cell::from(third.as_str()),
+            ])
+            .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL))
+        })
+        .collect::<Vec<_>>();
+    let header = Row::new(headers)
+        .style(
+            Style::default()
+                .fg(theme::TEXT)
+                .bg(PANEL)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Percentage(18),
+            Constraint::Percentage(34),
+            Constraint::Min(12),
+        ],
+    )
+    .header(header)
+    .column_spacing(2)
+    .highlight_symbol("▸ ")
+    .row_highlight_style(
+        Style::default()
+            .fg(LIME)
+            .bg(FOCUS)
+            .add_modifier(Modifier::BOLD),
+    )
+    .style(Style::default().fg(theme::CONFIG_MUTED).bg(PANEL));
+    let mut state = TableState::default().with_selected(focused.then_some(selected));
+    frame.render_stateful_widget(table, content, &mut state);
 }
 
 pub fn config_text(
